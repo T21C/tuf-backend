@@ -1,27 +1,34 @@
 #!/usr/bin/env npx tsx
 /**
- * Scan LEVELZIP original archives for `.adofai` charts whose `settings.pitch` is not 100%
- * (forgotten editor playback speed) and rewrite the stored download so players receive 100%.
+ * Walk the level list. For each level whose current CDN zip has `.adofai` charts with
+ * `settings.pitch` other than 100% (forgotten editor playback speed), replace that level
+ * the same way an admin would: download the zip, strip pitch, upload a **new** zip through
+ * {@link finalizeLevelZipUploadFromBuffer} (new CDN file UUID, level `dlLink`/`fileId` swap,
+ * old object cleanup, chart-stat sync, webhooks).
  *
- * Default is dry-run. Pass `--apply` to upload a new immutable archive object, retarget
- * `originalZip` / `originalArchive`, overwrite `.source` objects, and retarget the canonical
- * target chart when it still carries a non-100 pitch.
+ * Default is dry-run. `--apply` requires `--actor-user-id` (SUPER_ADMIN), matching
+ * `migrateMojibakeLevelZipsFromHits.ts`.
  *
  * Usage (from `server/`):
- *   npx tsx src/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.ts --file-id <uuid>
+ *   npx tsx src/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.ts --level-id 12345
  *   npx tsx src/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.ts --all --limit 50
- *   npx tsx src/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.ts --all --apply --after-id <uuid>
+ *   npx tsx src/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.ts --all --apply --actor-user-id <uuid>
+ *   npx tsx src/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.ts --all --after-id 1000 --limit 50
  *
- * Host (CDN container — has cdn.env, Spaces, 7z, cdn-temp volume):
+ * Host (API container — same path as an admin zip replace; CDN must already be up):
  *   sudo docker compose --env-file /srv/tuf/config/stack.env \
- *     -f /srv/tuf/infra/compose.yml run --rm --no-deps cdn \
+ *     -f /srv/tuf/infra/compose.yml run --rm --no-deps api \
  *     node dist/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.js --all --limit 50
  *
  *   sudo docker compose --env-file /srv/tuf/config/stack.env \
- *     -f /srv/tuf/infra/compose.yml run --rm --no-deps cdn \
- *     node dist/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.js --all --apply --after-id <uuid>
+ *     -f /srv/tuf/infra/compose.yml run --rm --no-deps api \
+ *     node dist/externalServices/cdnService/scripts/backfillNonDefaultLevelPitch.js --all --apply --actor-user-id <uuid>
  */
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type {Request} from 'express';
 import {Command} from 'commander';
 import dotenv from 'dotenv';
 import {Op} from 'sequelize';
@@ -30,13 +37,23 @@ dotenv.config();
 
 import {logger} from '@/server/services/core/LoggerService.js';
 import CdnFile from '@/models/cdn/CdnFile.js';
-import {getSequelizeForModelGroup} from '@/config/db.js';
-import {CdnSpacesTempDomain, withCdnFileDomainWorkspace} from '../infra/workspaces/cdnSpacesTemp.js';
-import {backfillNonDefaultLevelPitchForZipRow} from '../domain/level/levelPitchBackfill.js';
+import Level from '@/models/levels/Level.js';
+import User from '@/models/auth/User.js';
+import {initializeAssociations} from '@/models/associations.js';
+import {hasFlag} from '@/misc/utils/auth/permissionUtils.js';
+import {permissionFlags} from '@/config/constants.js';
+import {getFileIdFromCdnUrl} from '@/misc/utils/Utility.js';
+import {normalizeLevelDlLinkSnapshot} from '@/server/domain/levels/levelDlLinkSnapshot.js';
+import {encodeLevelZipFilenameForCdn} from '@/server/domain/levels/levelZipFilename.js';
+import {finalizeLevelZipUploadFromBuffer} from '@/server/domain/levels/levelZipFinalize.js';
+import cdnService from '@/server/services/core/CdnService.js';
+import {getOriginalArchiveMeta} from '../infra/archive/archiveService.js';
+import {stripNonDefaultPitchInArchive} from '../domain/level/levelPitchBackfill.js';
 
-const cdnSequelize = getSequelizeForModelGroup('cdn');
+initializeAssociations();
 
 const CDN_ZIP_FILE_ID_PARAM = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const USER_PK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type ScriptStats = {
     total: number;
@@ -46,17 +63,45 @@ type ScriptStats = {
     fixed: number;
     failed: number;
     hits: number;
-    errors: Array<{fileId: string; error: string}>;
+    errors: Array<{levelId: number; error: string}>;
 };
 
-async function processFile(
-    fileId: string,
-    options: {dryRun: boolean},
+function resolveLevelFileId(level: Level): string | null {
+    const fromCol = typeof level.fileId === 'string' ? level.fileId.trim() : '';
+    if (fromCol && CDN_ZIP_FILE_ID_PARAM.test(fromCol)) {
+        return fromCol;
+    }
+    const fromLink = getFileIdFromCdnUrl(level.dlLink ?? '');
+    if (fromLink && CDN_ZIP_FILE_ID_PARAM.test(fromLink)) {
+        return fromLink;
+    }
+    return null;
+}
+
+async function processLevel(
+    levelId: number,
+    options: {dryRun: boolean; actor: User | null},
     stats: ScriptStats
 ): Promise<void> {
-    if (!CDN_ZIP_FILE_ID_PARAM.test(fileId)) {
+    const level = await Level.findByPk(levelId);
+    if (!level) {
         stats.failed++;
-        stats.errors.push({fileId, error: 'Invalid fileId UUID'});
+        stats.errors.push({levelId, error: 'Level not found'});
+        stats.processed++;
+        return;
+    }
+
+    if (level.isDeleted) {
+        stats.skipped++;
+        logger.info(`Skipping deleted level ${levelId}`);
+        stats.processed++;
+        return;
+    }
+
+    const fileId = resolveLevelFileId(level);
+    if (!fileId) {
+        stats.skipped++;
+        logger.info(`Skipping level ${levelId}: no CDN zip`);
         stats.processed++;
         return;
     }
@@ -64,63 +109,128 @@ async function processFile(
     const file = await CdnFile.findByPk(fileId);
     if (!file) {
         stats.failed++;
-        stats.errors.push({fileId, error: 'LEVELZIP row not found'});
+        stats.errors.push({levelId, error: `LEVELZIP row not found for fileId=${fileId}`});
         stats.processed++;
         return;
     }
-
     if (file.type !== 'LEVELZIP') {
         stats.skipped++;
-        logger.warn(`Skipping non-LEVELZIP row: ${fileId} (${file.type})`);
+        logger.warn(`Skipping level ${levelId}: CDN file ${fileId} is ${file.type}`);
         stats.processed++;
         return;
     }
 
-    try {
-        const result = await withCdnFileDomainWorkspace(
-            CdnSpacesTempDomain.LevelCache,
+    const siblings = await Level.findAll({
+        where: {fileId, isDeleted: false, id: {[Op.ne]: levelId}},
+        attributes: ['id']
+    });
+    if (siblings.length > 0) {
+        logger.warn('Other levels share this zip; replacing this level will leave them on the old fileId', {
+            levelId,
             fileId,
-            async ({join}) =>
-                backfillNonDefaultLevelPitchForZipRow(file, join, {
-                    dryRun: options.dryRun
-                })
-        );
+            siblingLevelIds: siblings.map((row) => row.id)
+        });
+    }
+
+    const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pitch-backfill-'));
+    try {
+        const archiveMeta = getOriginalArchiveMeta(file.metadata);
+        const extension = archiveMeta?.extension || '.zip';
+        const archiveName = archiveMeta?.name || `level${extension}`;
+        const format = archiveMeta?.format || 'zip';
+        const originalLocalPath = path.join(workDir, `original${extension}`);
+
+        const zipBuffer = await cdnService.getFile(fileId);
+        await fs.promises.writeFile(originalLocalPath, zipBuffer);
+
+        const result = await stripNonDefaultPitchInArchive({
+            archivePath: originalLocalPath,
+            format,
+            archiveName,
+            workDir,
+            dryRun: options.dryRun
+        });
 
         stats.hits += result.hits.length;
         if (result.status === 'skipped') {
             stats.skipped++;
-            logger.info(`No non-default pitch in ${fileId}`);
-        } else if (result.status === 'would-fix') {
+            logger.info(`No non-default pitch on level ${levelId}`, {fileId});
+            return;
+        }
+
+        if (result.status === 'would-fix' || options.dryRun) {
             stats.wouldFix++;
-            logger.info(`Would strip non-default pitch in ${fileId}`, {
+            logger.info(`Would re-upload stripped zip for level ${levelId}`, {
+                fileId,
                 hits: result.hits
             });
-        } else {
-            stats.fixed++;
-            logger.info(`Stripped non-default pitch in ${fileId}`, {
-                hits: result.hits,
-                archiveKey: result.archiveKey,
-                canonicalKey: result.canonicalKey
-            });
+            return;
         }
+
+        const actor = options.actor;
+        if (!actor) {
+            throw new Error('--apply requires --actor-user-id');
+        }
+
+        const fresh = await Level.findByPk(levelId);
+        if (!fresh) {
+            throw new Error(`Level ${levelId} disappeared during pitch backfill`);
+        }
+
+        const strippedBuffer = await fs.promises.readFile(result.archivePath);
+        await finalizeLevelZipUploadFromBuffer({
+            req: {user: actor} as unknown as Request,
+            res: null,
+            levelId: fresh.id,
+            expectedDlLink: normalizeLevelDlLinkSnapshot(fresh.dlLink),
+            fileBuffer: strippedBuffer,
+            encodedZipFileName: encodeLevelZipFilenameForCdn(fresh),
+            assembledFilePathToUnlink: null,
+            uploadSession: null,
+            canEdit: true,
+            uploadJobId: null,
+            uploadJobMeta: {
+                source: 'pitch_normalize_backfill',
+                oldFileId: fileId,
+                levelId: fresh.id
+            }
+        });
+
+        const after = await Level.findByPk(levelId, {attributes: ['id', 'fileId', 'dlLink']});
+        stats.fixed++;
+        logger.info(`Re-uploaded pitch-stripped zip for level ${levelId}`, {
+            oldFileId: fileId,
+            newFileId: after?.fileId ?? null,
+            hits: result.hits,
+            rebuiltAsZip: result.rebuiltAsZip
+        });
     } catch (error) {
         stats.failed++;
         const message = error instanceof Error ? error.message : String(error);
-        stats.errors.push({fileId, error: message});
-        logger.error(`Failed pitch backfill for ${fileId}: ${message}`);
+        stats.errors.push({levelId, error: message});
+        logger.error(`Failed pitch backfill for level ${levelId}: ${message}`);
+    } finally {
+        await fs.promises.rm(workDir, {recursive: true, force: true}).catch(() => undefined);
+        stats.processed++;
     }
-
-    stats.processed++;
 }
 
 async function main(options: {
     dryRun: boolean;
-    fileId?: string;
+    levelId?: number;
     all: boolean;
     limit?: number;
-    afterId?: string;
+    afterId?: number;
+    actor: User | null;
 }): Promise<boolean> {
-    logger.info('Backfill non-default settings.pitch in LEVELZIP archives', options);
+    logger.info('Backfill non-default settings.pitch via admin zip replace', {
+        dryRun: options.dryRun,
+        levelId: options.levelId,
+        all: options.all,
+        limit: options.limit,
+        afterId: options.afterId,
+        actorUserId: options.actor?.id
+    });
 
     let ok = true;
     const stats: ScriptStats = {
@@ -135,25 +245,21 @@ async function main(options: {
     };
 
     try {
-        await cdnSequelize.authenticate();
-
-        if (options.fileId) {
+        if (options.levelId !== undefined) {
             stats.total = 1;
-            await processFile(options.fileId, options, stats);
+            await processLevel(options.levelId, options, stats);
         } else if (options.all) {
             const pageSize = Math.max(50, options.limit ?? 100);
-            let cursor = options.afterId;
+            let cursor = options.afterId ?? 0;
             let remaining = options.limit ?? Number.MAX_SAFE_INTEGER;
 
             while (remaining > 0) {
-                const where: Record<string, unknown> = {type: 'LEVELZIP'};
-                if (cursor) {
-                    where.id = {[Op.gt]: cursor};
-                }
-
-                const rows = await CdnFile.findAll({
-                    where,
-                    attributes: ['id'],
+                const rows = await Level.findAll({
+                    where: {
+                        isDeleted: false,
+                        id: {[Op.gt]: cursor}
+                    },
+                    attributes: ['id', 'fileId', 'dlLink'],
                     order: [['id', 'ASC']],
                     limit: Math.min(pageSize, remaining)
                 });
@@ -162,7 +268,7 @@ async function main(options: {
 
                 stats.total += rows.length;
                 for (const row of rows) {
-                    await processFile(row.id, options, stats);
+                    await processLevel(row.id, options, stats);
                     remaining--;
                     if (remaining <= 0) break;
                 }
@@ -170,13 +276,13 @@ async function main(options: {
                 cursor = rows[rows.length - 1]!.id;
             }
         } else {
-            logger.error('Specify --file-id <uuid> or --all');
+            logger.error('Specify --level-id <n> or --all');
             return false;
         }
 
         logger.info('Pitch backfill complete', stats);
         if (options.dryRun) {
-            logger.info('[DRY RUN] No storage uploads or metadata writes were performed');
+            logger.info('[DRY RUN] No CDN uploads or level row writes were performed');
         }
         if (stats.errors.length > 0) {
             ok = false;
@@ -186,8 +292,6 @@ async function main(options: {
         logger.error('Script failed', {
             error: error instanceof Error ? error.message : String(error)
         });
-    } finally {
-        await cdnSequelize.close();
     }
 
     return ok;
@@ -198,29 +302,56 @@ const program = new Command();
 program
     .name('backfill-non-default-level-pitch')
     .description(
-        'Strip settings.pitch other than 100% from LEVELZIP original archives and republish downloads'
+        'Strip settings.pitch other than 100% and re-upload each level as a new CDN zip'
     )
-    .option('--apply', 'Upload rewritten archives and update metadata. Default: dry-run', false)
-    .option('-f, --file-id <uuid>', 'Single LEVELZIP cdn_files.id')
-    .option('--all', 'Process LEVELZIP rows in ascending id order', false)
-    .option('--after-id <uuid>', 'Resume cursor when using --all')
-    .option('-l, --limit <number>', 'Max rows to process', (value) => parseInt(value, 10))
+    .option('--apply', 'Re-upload stripped zips through the admin finalize path. Default: dry-run', false)
+    .option(
+        '--actor-user-id <uuid>',
+        'users.id (UUID) for req.user when applying (must be SUPER_ADMIN)'
+    )
+    .option('--level-id <n>', 'Single levels.id', (value) => parseInt(value, 10))
+    .option('--all', 'Process levels in ascending id order', false)
+    .option('--after-id <n>', 'Resume cursor when using --all (exclusive level id)', (value) =>
+        parseInt(value, 10)
+    )
+    .option('-l, --limit <number>', 'Max levels to process', (value) => parseInt(value, 10))
     .action(async (opts) => {
-        if (!opts.fileId && !opts.all) {
-            console.error('Specify --file-id <uuid> or --all');
+        const levelId = Number.isInteger(opts.levelId) ? opts.levelId : undefined;
+        if (levelId === undefined && !opts.all) {
+            console.error('Specify --level-id <n> or --all');
             process.exit(1);
         }
-        if (opts.fileId && opts.all) {
-            console.error('Use only one of --file-id or --all');
+        if (levelId !== undefined && opts.all) {
+            console.error('Use only one of --level-id or --all');
             process.exit(1);
         }
 
+        const apply = opts.apply === true;
+        let actor: User | null = null;
+        if (apply) {
+            const actorUserId = typeof opts.actorUserId === 'string' ? opts.actorUserId.trim() : '';
+            if (!actorUserId || !USER_PK_UUID.test(actorUserId)) {
+                console.error('--apply requires --actor-user-id <uuid> (users.id)');
+                process.exit(1);
+            }
+            actor = await User.findByPk(actorUserId);
+            if (!actor) {
+                console.error(`user id not found: ${actorUserId}`);
+                process.exit(1);
+            }
+            if (!hasFlag(actor, permissionFlags.SUPER_ADMIN)) {
+                console.error(`user ${actorUserId} must have SUPER_ADMIN`);
+                process.exit(1);
+            }
+        }
+
         const ok = await main({
-            dryRun: opts.apply !== true,
-            fileId: typeof opts.fileId === 'string' ? opts.fileId.trim() : undefined,
+            dryRun: !apply,
+            levelId,
             all: opts.all === true,
             limit: Number.isFinite(opts.limit) ? opts.limit : undefined,
-            afterId: typeof opts.afterId === 'string' ? opts.afterId.trim() : undefined
+            afterId: Number.isInteger(opts.afterId) ? opts.afterId : undefined,
+            actor
         });
         process.exit(ok ? 0 : 1);
     });
