@@ -83,7 +83,6 @@
     "ioredis": "^6.0.0",
     "json5": "^2.2.3",
     "jsonwebtoken": "^9.0.2",
-    "mailersend": "^2.3.0",
     "multer": "2.4.0",
     "music-metadata": "^11.12.3",
     "mysql2": "^3.11.5",

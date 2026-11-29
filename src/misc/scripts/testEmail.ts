@@ -97,7 +97,7 @@ const program = new Command();
 
 program
   .name('test-email')
-  .description('Preview account email templates via MailerSend');
+  .description('Preview account email templates via Cloudflare Email Sending');
 
 program
   .command('test')

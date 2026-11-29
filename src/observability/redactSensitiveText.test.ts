@@ -24,6 +24,13 @@ test('trace/span/git ids and sentry-trace headers are not hex-scrubbed', () => {
   );
 });
 
+test('mail provider tokens are redacted', () => {
+  assert.equal(
+    redactSensitiveText('token mlsn.abcDEF123_xyz and cfut_abcDEF123 and cfat_abcDEF123'),
+    'token mlsn.[REDACTED] and cfut_[REDACTED] and cfat_[REDACTED]',
+  );
+});
+
 test('32-char hex inside a URL is still redacted', () => {
   const url = `https://api.tuforums.com/v2/session/${TRACE_ID}`;
   assert.match(redactSensitiveText(url), /\[REDACTED_HEX\]/);
