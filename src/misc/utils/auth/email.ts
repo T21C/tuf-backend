@@ -16,8 +16,10 @@ import {
 
 dotenv.config();
 
-const MAILERSEND_API_URL = 'https://api.mailersend.com/v1/email';
-const MAILERSEND_API_TOKEN = process.env.MAILERSEND_API_TOKEN;
+const CF_MAIL_API_TOKEN = process.env.CF_MAIL_API_TOKEN?.trim() || '';
+const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID?.trim() || '';
+const MAIL_FROM_EMAIL = (process.env.CF_MAIL_FROM_EMAIL || 'noreply@mail.tuforums.com').trim();
+const MAIL_FROM_NAME = (process.env.CF_MAIL_FROM_NAME || 'The Universal Forums').trim();
 
 interface EmailOptions {
   to: string;
@@ -26,22 +28,35 @@ interface EmailOptions {
   html: string;
 }
 
-/** MailerSend returns 202 even when every recipient was dropped. Nothing is queued, so activity stays empty. */
-function suppressedRecipientReason(data: unknown): string | null {
-  if (!data || typeof data !== 'object') return null;
-  const warnings = (data as { warnings?: unknown }).warnings;
-  if (!Array.isArray(warnings)) return null;
-  const blocked = warnings.find(
-    (warning) =>
-      !!warning &&
-      typeof warning === 'object' &&
-      (warning as { type?: unknown }).type === 'ALL_SUPPRESSED',
-  ) as { recipients?: Array<{ reasons?: unknown }> } | undefined;
-  if (!blocked) return null;
-  const reasons = (blocked.recipients ?? []).flatMap((recipient) =>
-    Array.isArray(recipient.reasons) ? recipient.reasons.filter((reason) => typeof reason === 'string') : [],
-  );
-  return reasons.length ? reasons.join(', ') : 'suppressed';
+interface CloudflareSendResult {
+  message_id?: string;
+  delivered?: string[];
+  queued?: string[];
+  permanent_bounces?: string[];
+  suppressed_recipients?: string[];
+}
+
+function cloudflareSendUrl(): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CF_ACCOUNT_ID)}/email/sending/send`;
+}
+
+function cloudflareErrorMessage(data: unknown): string {
+  if (!data || typeof data !== 'object') return 'unknown error';
+  const errors = (data as { errors?: unknown }).errors;
+  if (!Array.isArray(errors) || errors.length === 0) return 'unknown error';
+  const parts = errors.flatMap((error) => {
+    if (!error || typeof error !== 'object') return [];
+    const message = (error as { message?: unknown }).message;
+    const code = (error as { code?: unknown }).code;
+    if (typeof message !== 'string' || !message) return [];
+    return [typeof code === 'number' ? `${message} (${code})` : message];
+  });
+  return parts.length ? parts.join('; ') : 'unknown error';
+}
+
+function addressListed(list: string[] | undefined, to: string): boolean {
+  const target = to.trim().toLowerCase();
+  return (list ?? []).some((entry) => entry.trim().toLowerCase() === target);
 }
 
 export type EmailVerifyPurpose = 'register' | 'change' | 'add';
@@ -56,50 +71,59 @@ interface VerificationCodeOptions {
 
 export const emailService = {
   async sendEmail({ to, subject, text, html }: EmailOptions): Promise<boolean> {
-    try {
-      if (!MAILERSEND_API_TOKEN) {
-        logger.error('MailerSend API token is not configured');
-        return false;
-      }
-      let response;
-      try {
-        response = await axios.post(
-          MAILERSEND_API_URL,
-          {
-            from: {
-              email: process.env.MAILERSEND_FROM_EMAIL || 'noreply@tuforums.com',
-              name: 'The Universal Forums',
-            },
-            to: [{ email: to }],
-            subject,
-            text,
-            html,
-          },
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${MAILERSEND_API_TOKEN}`,
-            },
-          },
-        );
-      } catch (error) {
-        logger.error('Axios request failed sending email', error);
-        return false;
-      }
+    if (!CF_MAIL_API_TOKEN || !CF_ACCOUNT_ID) {
+      logger.error('Cloudflare email sending is not configured');
+      return false;
+    }
 
-      if (response?.status === 202) {
-        const suppressed = suppressedRecipientReason(response.data);
-        if (suppressed) {
-          logger.error(`Email not queued; MailerSend suppressed ${to} (${suppressed})`);
+    try {
+      const response = await axios.post(
+        cloudflareSendUrl(),
+        {
+          from: {
+            address: MAIL_FROM_EMAIL,
+            name: MAIL_FROM_NAME,
+          },
+          to,
+          subject,
+          text,
+          html,
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${CF_MAIL_API_TOKEN}`,
+          },
+          timeout: 15000,
+          validateStatus: () => true,
+        },
+      );
+
+      const data = response.data as { success?: boolean; result?: CloudflareSendResult } | undefined;
+      const result = data?.result;
+      if (response.status === 200 && data?.success && result) {
+        if (addressListed(result.suppressed_recipients, to)) {
+          logger.error('Email not sent; recipient is on the Cloudflare suppression list');
           return false;
         }
-        return true;
+        if (addressListed(result.permanent_bounces, to)) {
+          logger.error('Email not sent; Cloudflare reported a permanent bounce');
+          return false;
+        }
+        if (addressListed(result.delivered, to) || addressListed(result.queued, to)) {
+          return true;
+        }
+        logger.error('Email sending was accepted but the recipient was not delivered or queued');
+        return false;
       }
 
-      logger.error('Email sending failed with status:', response?.status);
+      logger.error(
+        `Email sending failed (${response.status}): ${cloudflareErrorMessage(response.data)}`,
+      );
       return false;
     } catch (error) {
-      logger.error('Email sending failed:', error);
+      const message = error instanceof Error ? error.message : 'request failed';
+      logger.error(`Email sending failed: ${message}`);
       return false;
     }
   },

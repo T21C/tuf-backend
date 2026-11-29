@@ -116,6 +116,8 @@ export function redactSensitiveText(input: string): string {
   );
   // MailerSend API tokens
   out = out.replace(/\bmlsn\.[A-Za-z0-9._-]+/gi, 'mlsn.[REDACTED]');
+  // Cloudflare API tokens (user and account)
+  out = out.replace(/\bcf[ua]t_[A-Za-z0-9]+/g, (token) => `${token.slice(0, 5)}[REDACTED]`);
   // Bearer tokens
   out = out.replace(/\bBearer\s+[A-Za-z0-9._\-]+/gi, 'Bearer [REDACTED]');
   // JWT-shaped
