@@ -71,4 +71,25 @@ test('a stored award stays visible after the expression stops matching', () => {
   assert.equal(view?.earned, true);
   assert.equal(view?.tier, 2);
   assert.equal(view?.requestable, false);
+  assert.equal(view?.maxTier, null);
+});
+
+test('curve end is the public maxTier and clears the next requirement at the cap', () => {
+  const view = toPublicBadge(
+    badge({ params: { expression: 'curve(90, 10, 20, 2)' } }),
+    { ...earned, credit: 90, barFrom: 30, barTo: 30, barValue: 90 },
+    [],
+  );
+  assert.equal(view?.maxTier, 2);
+  assert.equal(view?.tier, 2);
+  assert.equal(view?.nextRequirement, null);
+});
+
+test('an uncapped curve has no maxTier', () => {
+  const view = toPublicBadge(
+    badge({ params: { expression: 'curve(90, 10, 20)' } }),
+    earned,
+    [],
+  );
+  assert.equal(view?.maxTier, null);
 });

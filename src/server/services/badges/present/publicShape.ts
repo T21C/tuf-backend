@@ -1,7 +1,8 @@
-import { shownRequirement } from '../engine/curve.js';
+import { maxTierCap, shownRequirement } from '../engine/curve.js';
 import type { BadgeDraft } from '../engine/params.js';
 import type { StoredBadge } from '../engine/grant.js';
 import type { PassFact } from '../engine/evaluate.js';
+import { parseValueExpr } from '../engine/valueExpr.js';
 
 export type CreditUnit = 'days' | 'keys' | 'perfects' | 'id';
 
@@ -41,6 +42,7 @@ export type PublicBadge = {
   requestable: boolean;
   pendingRequests: PublicBadgePendingRequest[];
   tier: number;
+  maxTier: number | null;
   tierLabel: string | null;
   stat: BadgeDraft['display']['stat'];
   unit: CreditUnit | null;
@@ -68,6 +70,25 @@ export type PublicBadge = {
 
 export type ProvingClear = PublicBadge['confirm'][number]['clear'];
 
+function maxTierFromExpression(expression: string | null | undefined): number | null {
+  const parsed = parseValueExpr(expression);
+  if (!parsed.ok) return null;
+  const ast = parsed.ast;
+  if (ast.k !== 'call' || ast.callee.k !== 'name') return null;
+  if (ast.callee.name !== 'curve' && ast.callee.name !== 'curveDown') return null;
+  const end = ast.args[3];
+  if (!end || end.k !== 'num') return null;
+  const n = Math.floor(end.v);
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
+export function maxTierForDefinition(def: BadgeDraft): number | null {
+  if (def.reducer === 'value') {
+    return maxTierFromExpression(def.params.expression) ?? maxTierCap(def.curve);
+  }
+  return maxTierCap(def.curve);
+}
+
 export function toPublicBadge(
   def: BadgeDraft,
   state: StoredBadge | null,
@@ -91,6 +112,8 @@ export function toPublicBadge(
   const bar = display
     ? { from: display.barFrom, to: display.barTo, value: display.barValue }
     : null;
+  const maxTier = maxTierForDefinition(def);
+  const atMax = maxTier != null && storedTier >= maxTier;
   const confirm = earned && (def.confirm === 'accuracyFull' || def.confirm === 'judgementsFull')
     ? proving.map((clear) => ({ passId: clear.id, clear }))
     : [];
@@ -107,12 +130,13 @@ export function toPublicBadge(
     requestable: extra?.requestable === true,
     pendingRequests: extra?.pendingRequests ?? [],
     tier: earned ? storedTier : 0,
+    maxTier,
     tierLabel: earned ? state?.tierLabel ?? null : null,
     stat: def.display.stat,
     unit: creditUnit(def.params.expression),
     credit: hideDetail ? null : display?.credit ?? 0,
     bar: hideDetail ? null : bar,
-    nextRequirement: hideDetail
+    nextRequirement: hideDetail || atMax
       ? null
       : def.reducer === 'chase'
         ? null

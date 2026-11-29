@@ -561,18 +561,24 @@ function readCurve(source: unknown, errors: string[]): Curve {
     errors.push('curve must be an object');
     return fallback;
   }
-  rejectUnknown(source, ['start', 'step', 'round', 'direction'], errors, 'curve.');
+  rejectUnknown(source, ['start', 'step', 'round', 'direction', 'end'], errors, 'curve.');
   const start = readNumber(source, 'start', errors);
   const step = readNumber(source, 'step', errors);
   const round = readString(source, 'round', errors);
   const direction = readString(source, 'direction', errors);
+  const end = readNumber(source, 'end', errors);
   if (round && round !== 'none' && round !== 'ceil') errors.push('curve.round must be none or ceil');
   if (direction && direction !== 'up' && direction !== 'down') errors.push('curve.direction must be up or down');
+  if (end != null && (!Number.isFinite(end) || Math.floor(end) < 1)) {
+    errors.push('curve.end must be a positive tier');
+  }
+  const cap = end != null && Number.isFinite(end) && Math.floor(end) >= 1 ? Math.floor(end) : null;
   return {
     start: start ?? 1,
     step: step ?? 0.5,
     round: round === 'ceil' ? 'ceil' : 'none',
     direction: direction === 'down' ? 'down' : 'up',
+    ...(cap != null ? { end: cap } : {}),
   };
 }
 

@@ -104,6 +104,19 @@ test('curve tiers land on half steps and ceil only changes the shown requirement
   assert.equal(bar.to, 1.5);
 });
 
+test('curve end caps the highest tier and fills the bar at that tier', () => {
+  const up = { ...curve('up', 10, 20), end: 2 };
+  assert.equal(tierForCredit(up, 10), 1);
+  assert.equal(tierForCredit(up, 30), 2);
+  assert.equal(tierForCredit(up, 90), 2);
+  const capped = barForCredit(up, 90, 2);
+  assert.equal(capped.from, 30);
+  assert.equal(capped.to, 30);
+  const down = { ...curve('down', 4, 1), end: 2 };
+  assert.equal(tierForCredit(down, 4), 1);
+  assert.equal(tierForCredit(down, 0), 2);
+});
+
 test('tier labels pick the highest minTier at or below the earned tier', () => {
   const labels = [
     { minTier: 1, label: 'common' },
@@ -254,11 +267,12 @@ test('params reject unknown keys and accept a descending key-count curve', () =>
     grant: 'live',
     identity: 'level',
     backfill: 'now',
-    curve: { start: 4, step: 1, round: 'none', direction: 'down' },
+    curve: { start: 4, step: 1, round: 'none', direction: 'down', end: 2 },
     tierLabels: [{ minTier: 1, label: 'common' }, { minTier: 4, label: 'legendary' }],
     params: { metric: 'keyCount', families: ['U'] },
   });
   assert.equal(good.ok, true);
+  if (good.ok) assert.equal(good.value.curve.end, 2);
 });
 
 test('a manual cancel stops evaluation instead of being swallowed', () => {

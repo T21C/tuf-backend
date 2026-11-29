@@ -1404,8 +1404,8 @@ function valueScope(
       captured,
       difficultyMemo,
     ))],
-    ['curve', fn((args) => curveResult(args[0] ?? null, args[1] ?? null, args[2] ?? null, 'up'))],
-    ['curveDown', fn((args) => curveResult(args[0] ?? null, args[1] ?? null, args[2] ?? null, 'down'))],
+    ['curve', fn((args) => curveResult(args[0] ?? null, args[1] ?? null, args[2] ?? null, 'up', args[3] ?? null))],
+    ['curveDown', fn((args) => curveResult(args[0] ?? null, args[1] ?? null, args[2] ?? null, 'down', args[3] ?? null))],
     ['result', fn((args) => row({
       tier: valueAsNumber(args[0] ?? null) ?? 0,
       credit: args[1] == null ? (valueAsNumber(args[0] ?? null) ?? 0) : (valueAsNumber(args[1]) ?? 0),
@@ -1615,15 +1615,17 @@ function inSet(input: OwnerInput, item: Value, name: string): boolean {
   return values.has(String(rowVal(item, 'difficulty') ?? rowVal(item, 'levelId') ?? ''));
 }
 
-function curveResult(credit: Value, start: Value, step: Value, direction: 'up' | 'down'): Value {
+function curveResult(credit: Value, start: Value, step: Value, direction: 'up' | 'down', end?: Value): Value {
   if (typeof credit !== 'number' || !Number.isFinite(credit)) {
     return row({ tier: 0, credit: 0, from: 0, to: valueAsNumber(start) ?? 1 });
   }
+  const cap = valueAsNumber(end ?? null);
   const curve = {
     start: valueAsNumber(start) ?? 1,
     step: valueAsNumber(step) ?? 1,
     round: 'none' as const,
     direction,
+    ...(cap != null && Number.isFinite(cap) && Math.floor(cap) >= 1 ? { end: Math.floor(cap) } : {}),
   };
   const tier = tierForCredit(curve, credit);
   const bar = barForCredit(curve, credit, tier);
@@ -1828,6 +1830,7 @@ function evalPlanNode(node: PlanNode, slots: RollupSlots): Value {
         evalPlanNode(node.start, slots),
         evalPlanNode(node.step, slots),
         node.down ? 'down' : 'up',
+        node.end ? evalPlanNode(node.end, slots) : null,
       );
     case 'result':
       return row({
