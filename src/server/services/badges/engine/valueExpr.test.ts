@@ -167,6 +167,18 @@ test('sequence and consecutive walk clears in upload order', () => {
   assert.equal(strict.tier, 0);
 });
 
+test('curve end is optional and caps the max tier', () => {
+  const open = evaluateBadge(valueBadge('curve(90, 10, 20)'), owner());
+  assert.equal(open.tier, 5);
+  const capped = evaluateBadge(valueBadge('curve(90, 10, 20, 2)'), owner());
+  assert.equal(capped.tier, 2);
+  assert.equal(capped.credit, 90);
+  assert.equal(capped.barFrom, 30);
+  assert.equal(capped.barTo, 30);
+  const down = evaluateBadge(valueBadge('curveDown(0, 4, 1, 2)'), owner());
+  assert.equal(down.tier, 2);
+});
+
 const RELIC_NESTED = 'result(min(levels.filter(level => level.difficulty != "Impossible" && level.difficulty != "Censored").map(level => level.levelId)) != null && clears.some(clear => clear.levelId == min(levels.filter(level => level.difficulty != "Impossible" && level.difficulty != "Censored").map(level => level.levelId))) ? 1 : 0, min(levels.filter(level => level.difficulty != "Impossible" && level.difficulty != "Censored" && !clears.some(clear => clear.levelId == level.levelId)).map(level => level.levelId)), 0, 1)';
 const RELIC_CHEAP = 'chase("Impossible", "Censored")';
 
@@ -408,4 +420,15 @@ test('coverage badges share one rollup table and skip per-badge clears', () => {
   assert.equal(results[0].credit, 0);
   assert.equal(results[0].barTo, 8);
   assert.ok(elapsed < 500, `took ${elapsed}ms`);
+});
+
+test('manualLock still matches from the expression without an approved review', () => {
+  const def = valueBadge('count(clears)', { grant: 'manualLock' });
+  const result = evaluateBadge(def, owner({
+    charts: [chart(1)],
+    passes: [pass({ id: 11, levelId: 1 })],
+    reviews: [],
+  }));
+  assert.ok(result.tier > 0);
+  assert.equal(result.credit, 1);
 });

@@ -45,7 +45,7 @@ export type PlanNode =
   | { type: 'and'; a: PlanNode; b: PlanNode }
   | { type: 'or'; a: PlanNode; b: PlanNode }
   | { type: 'if'; c: PlanNode; a: PlanNode; b: PlanNode }
-  | { type: 'curve'; credit: PlanNode; start: PlanNode; step: PlanNode; down: boolean }
+  | { type: 'curve'; credit: PlanNode; start: PlanNode; step: PlanNode; end: PlanNode | null; down: boolean }
   | { type: 'result'; tier: PlanNode; credit: PlanNode; from: PlanNode; to: PlanNode }
   | { type: 'ast'; ast: Ast };
 
@@ -440,10 +440,19 @@ function lower(ast: Ast, identityMode: IdentityMode): Lowered {
       const credit = lower(call.args[0], identityMode);
       const start = lower(call.args[1], identityMode);
       const step = lower(call.args[2], identityMode);
-      if (credit.node.type !== 'ast' && start.node.type !== 'ast' && step.node.type !== 'ast') {
+      const end = call.args[3] ? lower(call.args[3], identityMode) : null;
+      const parts = [credit, start, step, ...(end ? [end] : [])];
+      if (parts.every((part) => part.node.type !== 'ast')) {
         return {
-          node: { type: 'curve', credit: credit.node, start: start.node, step: step.node, down: call.name === 'curveDown' },
-          demands: mergeDemands([credit.demands, start.demands, step.demands]),
+          node: {
+            type: 'curve',
+            credit: credit.node,
+            start: start.node,
+            step: step.node,
+            end: end?.node ?? null,
+            down: call.name === 'curveDown',
+          },
+          demands: mergeDemands(parts.map((part) => part.demands)),
         };
       }
     }
@@ -484,7 +493,8 @@ function nodeHasAst(node: PlanNode): boolean {
     case 'if':
       return nodeHasAst(node.c) || nodeHasAst(node.a) || nodeHasAst(node.b);
     case 'curve':
-      return nodeHasAst(node.credit) || nodeHasAst(node.start) || nodeHasAst(node.step);
+      return nodeHasAst(node.credit) || nodeHasAst(node.start) || nodeHasAst(node.step)
+        || (node.end != null && nodeHasAst(node.end));
     case 'result':
       return nodeHasAst(node.tier) || nodeHasAst(node.credit) || nodeHasAst(node.from) || nodeHasAst(node.to);
     default:
@@ -561,7 +571,8 @@ function nodeNeedsClears(node: PlanNode): boolean {
     case 'if':
       return nodeNeedsClears(node.c) || nodeNeedsClears(node.a) || nodeNeedsClears(node.b);
     case 'curve':
-      return nodeNeedsClears(node.credit) || nodeNeedsClears(node.start) || nodeNeedsClears(node.step);
+      return nodeNeedsClears(node.credit) || nodeNeedsClears(node.start) || nodeNeedsClears(node.step)
+        || (node.end != null && nodeNeedsClears(node.end));
     case 'result':
       return nodeNeedsClears(node.tier) || nodeNeedsClears(node.credit) || nodeNeedsClears(node.from) || nodeNeedsClears(node.to);
     default:
@@ -820,7 +831,9 @@ export function collectPlanSlotKeys(node: PlanNode, into: Set<string> = new Set(
     case 'curve':
       collectPlanSlotKeys(node.credit, into);
       collectPlanSlotKeys(node.start, into);
-      return collectPlanSlotKeys(node.step, into);
+      collectPlanSlotKeys(node.step, into);
+      if (node.end) collectPlanSlotKeys(node.end, into);
+      return into;
     case 'result':
       collectPlanSlotKeys(node.tier, into);
       collectPlanSlotKeys(node.credit, into);

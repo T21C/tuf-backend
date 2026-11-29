@@ -79,7 +79,7 @@ function ratingTeamPing(enabled: boolean): {text: string; roleIds: string[]} {
   return {text: roleIds.map((id) => `<@&${id}>`).join(' '), roleIds};
 }
 
-async function actorCredit(userId: string, fallback = 'TUF staff'): Promise<{who: string; userIds: string[]}> {
+export async function actorCredit(userId: string, fallback = 'TUF staff'): Promise<{who: string; userIds: string[]}> {
   const [user, discord] = await Promise.all([
     User.findByPk(userId, {attributes: ['id', 'username', 'nickname']}),
     OAuthProvider.findOne({where: {userId, provider: 'discord'}, attributes: ['providerId']}),

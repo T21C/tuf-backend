@@ -2,7 +2,10 @@ import { QueryTypes } from 'sequelize';
 import { getSequelizeForModelGroup } from '@/config/db.js';
 import { coerceJudgements } from '../engine/judgement.js';
 import { definitionFromRow } from '../jobs/definitions.js';
-import { toPublicBadge, type ProvingClear, type PublicBadge } from './publicShape.js';
+import { toPublicBadge, type ProvingClear, type PublicBadge, type PublicBadgePendingRequest } from './publicShape.js';
+import { evaluateOwnerManuals, ownerMatchesManual } from './match.js';
+import type { EvalResult } from '../engine/evaluate.js';
+import type { StoredBadge } from '../engine/grant.js';
 
 type DefinitionRow = Parameters<typeof definitionFromRow>[0];
 
@@ -29,6 +32,51 @@ async function select<T>(sql: string, replacements?: Record<string, unknown>): P
 
 function asIds(value: unknown): number[] {
   return Array.isArray(value) ? value.map((item) => Number(item)).filter((item) => Number.isInteger(item)) : [];
+}
+
+function displayState(
+  stored: StoredBadge | null,
+  evalResult: EvalResult | undefined,
+  matched: boolean,
+): StoredBadge | null {
+  if (stored && stored.tier > 0) return stored;
+  if (!matched || !evalResult) return stored;
+  return {
+    tier: 0,
+    credit: evalResult.credit,
+    barFrom: evalResult.barFrom,
+    barTo: evalResult.barTo,
+    barValue: evalResult.barValue,
+    provingPassIds: [],
+    earnedAt: null,
+    tierLabel: null,
+    snapshotIds: null,
+  };
+}
+
+async function loadPendingRequests(
+  audience: 'player' | 'creator',
+  ownerId: number,
+): Promise<Map<number, PublicBadgePendingRequest[]>> {
+  const rows = await select<{ id: number; definitionId: number; createdAt: Date }>(
+    `SELECT id, definitionId, createdAt
+     FROM badge_award_requests
+     WHERE ownerType = :audience AND ownerId = :ownerId AND status = 'pending'
+     ORDER BY id DESC`,
+    { audience, ownerId },
+  );
+  const byDefinition = new Map<number, PublicBadgePendingRequest[]>();
+  for (const row of rows) {
+    const definitionId = Number(row.definitionId);
+    const list = byDefinition.get(definitionId) ?? [];
+    list.push({
+      id: Number(row.id),
+      status: 'pending',
+      createdAt: new Date(row.createdAt).toISOString(),
+    });
+    byDefinition.set(definitionId, list);
+  }
+  return byDefinition;
 }
 
 async function provingPasses(ids: number[]): Promise<ProvingClear[]> {
@@ -141,6 +189,10 @@ export async function readOwnerBadges(audience: 'player' | 'creator', ownerId: n
     { audience, ownerId },
   );
   const stateById = new Map(states.map((row) => [Number(row.definitionId), row]));
+  const manuals = await evaluateOwnerManuals(audience, ownerId, definitions.map((row) => row.def));
+  const pendingByDefinition = canEquip
+    ? await loadPendingRequests(audience, ownerId)
+    : new Map<number, PublicBadgePendingRequest[]>();
   const confirmIds = new Set(definitions.filter((row) => row.def.confirm !== 'none' && row.def.id).map((row) => row.def.id as number));
   const provingIds = [...new Set(
     states
@@ -164,11 +216,18 @@ export async function readOwnerBadges(audience: 'player' | 'creator', ownerId: n
           snapshotIds: asIds(row.snapshotIds),
         }
       : null;
+    const evalResult = def.id ? manuals.get(def.id) : undefined;
+    const matched = evalResult ? ownerMatchesManual(evalResult) : false;
     const view = toPublicBadge(
       def,
-      state,
+      displayState(state, evalResult, matched),
       passes.filter((pass) => state?.provingPassIds.includes(pass.id)),
       placement,
+      {
+        matched,
+        requestable: canEquip && def.grant === 'manualLock' && matched,
+        pendingRequests: def.id ? pendingByDefinition.get(def.id) ?? [] : [],
+      },
     );
     if (view) badges.push(view);
   }

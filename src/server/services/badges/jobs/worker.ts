@@ -28,6 +28,7 @@ import {
 import { computeRollups, planValueSource, unionDemands } from '../engine/planExpr.js';
 import type { BadgeDraft } from '../engine/params.js';
 import { definitionFromRow, type DefinitionRow } from './definitions.js';
+import { skipsBadgeJob } from './definitionSave.js';
 import { parseDirt, type BadgeDirt } from './dirt.js';
 import { compareOwners, inOwnerRange, ownerRangeFrom, parseOwnerKind } from './owners.js';
 
@@ -67,7 +68,9 @@ async function loadDefinitions(job: JobRow): Promise<BadgeDraft[]> {
     ? 'SELECT * FROM badge_definitions WHERE id = :id'
     : 'SELECT * FROM badge_definitions WHERE enabled = 1';
   const rows = await select<DefinitionRow>(sql, { id: job.definitionId });
-  const defs = rows.map(definitionFromRow).filter((row): row is BadgeDraft => row != null && row.enabled);
+  const defs = rows.map(definitionFromRow).filter((row): row is BadgeDraft => (
+    row != null && row.enabled && !skipsBadgeJob(row)
+  ));
   const kind = parseOwnerKind(job.ownerKind);
   const scoped = kind ? defs.filter((def) => def.audience === kind) : defs;
   if (job.scope === 'pack') {
@@ -362,7 +365,6 @@ function affectedCount(result: unknown): number {
 
 const STATE_WRITE_BATCH = 50;
 const STATE_READ_OWNER_BATCH = 100;
-const REVIEW_WRITE_BATCH = 100;
 const PROGRESS_INTERVAL_MS = 1000;
 
 type PendingStateWrite = {
@@ -399,23 +401,6 @@ async function flushStateWrites(pending: PendingStateWrite[]): Promise<void> {
         tier = VALUES(tier), credit = VALUES(credit), barFrom = VALUES(barFrom), barTo = VALUES(barTo),
         barValue = VALUES(barValue), provingPassIds = VALUES(provingPassIds), earnedAt = VALUES(earnedAt),
         tierLabel = VALUES(tierLabel), snapshotIds = VALUES(snapshotIds), updatedAt = NOW()`,
-      { replacements },
-    );
-  }
-}
-
-async function flushReviewWrites(pending: { definitionId: number; passId: number }[]): Promise<void> {
-  while (pending.length) {
-    const batch = pending.splice(0, REVIEW_WRITE_BATCH);
-    const replacements: Record<string, unknown> = {};
-    const values = batch.map((row, index) => {
-      replacements[`d${index}`] = row.definitionId;
-      replacements[`p${index}`] = row.passId;
-      return `(:d${index}, :p${index}, '', 'pending', NOW(), NOW())`;
-    }).join(', ');
-    await badgeDb().query(
-      `INSERT IGNORE INTO badge_reviews (definitionId, passId, videoUrl, status, createdAt, updatedAt)
-       VALUES ${values}`,
       { replacements },
     );
   }
@@ -625,9 +610,7 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
     owners.flatMap((owner) => owner.defs.map((def) => def.id)).filter((id): id is number => Number.isInteger(id)),
   )];
   // Previous rows are read per owner window. replaceState has nothing to compare.
-  const reviewKeys = new Set(catalog.reviews.map((review) => `${review.definitionId}:${review.passId}`));
   const pendingStates: PendingStateWrite[] = [];
-  const pendingReviews: { definitionId: number; passId: number }[] = [];
   const skips = { placeholder: 0, unknownTime: 0, missingDifficulty: 0 };
   let writes = 0;
   const skip = Math.min(resumeAt, owners.length);
@@ -702,14 +685,6 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
     writes += 1;
     if (pendingStates.length >= STATE_WRITE_BATCH) await flushStateWrites(pendingStates);
   };
-  const queueReviews = (definitionId: number, passIds: number[]) => {
-    for (const passId of passIds) {
-      const key = `${definitionId}:${passId}`;
-      if (reviewKeys.has(key)) continue;
-      reviewKeys.add(key);
-      pendingReviews.push({ definitionId, passId });
-    }
-  };
   try {
     for (let ownerIndex = skip; ownerIndex < owners.length; ownerIndex += 1) {
       if (!job.replaceState && ownerIndex >= statesLoadedThrough) {
@@ -780,34 +755,26 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
         skips.placeholder += result.skipPlaceholder;
         skips.unknownTime += result.skipUnknownTime;
         skips.missingDifficulty += result.skipMissingDifficulty;
-        if (def.grant === 'manualLock' || def.backfill === 'queue') {
-          queueReviews(def.id, result.reviewPassIds);
-          if (pendingReviews.length >= REVIEW_WRITE_BATCH) await flushReviewWrites(pendingReviews);
-        }
         throwIfBadgeCancelled();
-        if (!(def.backfill === 'queue' && def.grant !== 'manualLock')) {
-          const stored = applyGrant({
-            grant: def.grant,
-            labels: def.tierLabels,
-            previous,
-            next: result,
-            replace: Boolean(job.replaceState),
-            now,
-          });
-          await queueState(def.audience, owner.id, def.id, stored);
-        }
+        const stored = applyGrant({
+          grant: def.grant,
+          labels: def.tierLabels,
+          previous,
+          next: result,
+          replace: Boolean(job.replaceState),
+          now,
+        });
+        await queueState(def.audience, owner.id, def.id, stored);
         definitionCounts.set(def.id, (definitionCounts.get(def.id) ?? 0) + 1);
       }
       processed += 1;
       if (owner.audience === 'player') playersProcessed += 1;
       else creatorsProcessed += 1;
       if (pendingStates.length) await flushStateWrites(pendingStates);
-      if (pendingReviews.length) await flushReviewWrites(pendingReviews);
       await writeProgress(true);
     }
   } finally {
     await flushStateWrites(pendingStates);
-    await flushReviewWrites(pendingReviews);
   }
   return {
     summary: `Wrote ${writes} state rows for ${owners.length} owners.`,

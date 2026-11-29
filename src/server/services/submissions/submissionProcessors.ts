@@ -60,6 +60,7 @@ import SongService from '@/server/services/data/SongService.js';
 import EvidenceService from '@/server/services/data/EvidenceService.js';
 import { roleSyncService } from '@/server/services/accounts/RoleSyncService.js';
 import { notifyPassSubmissionOutcome } from '@/server/services/notifications/passSubmissionNotify.js';
+import { echoPassDecline } from '@/server/services/submissions/passDeclineEcho.js';
 import { notifyChartCleared } from '@/server/services/notifications/chartClearNotify.js';
 import { notifyChartSubmission } from '@/server/services/notifications/levelSubmissionNotify.js';
 import { resolveLevelCreatedAtFromVideoLink } from '@/misc/utils/data/levelCreatedAtFromVideoLink.js';
@@ -945,6 +946,19 @@ async function processPassDecline(
     });
     await transaction.commit();
     await safeSyncPendingSubmissionDocument('pass', submissionId);
+    await echoPassDecline({
+      submissionId: submission.id,
+      levelId: submission.levelId ?? null,
+      song: submission.level?.song ?? null,
+      artist: submission.level?.artist ?? null,
+      suffix: submission.level?.suffix ?? null,
+      speed: submission.speed,
+      passer: submission.passer,
+      videoLink: submission.videoLink,
+      submitterUserId: submission.userId,
+      actorId,
+      reason,
+    });
     return { levelId: submission.levelId ?? null };
   } catch (error) {
     if (transaction) await safeTransactionRollback(transaction, logger);

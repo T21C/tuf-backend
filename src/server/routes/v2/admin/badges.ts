@@ -7,18 +7,24 @@ import {
   BadgeDefinition,
   BadgeGroup,
   BadgeJob,
-  BadgeReview,
   BadgeSet,
 } from '@/models/badges/index.js';
 import {
+  BadgeAwardRequestError,
   clampOwnerRange,
+  createStaffGrant,
+  decideAwardRequest,
   definitionExpression,
   enqueueBadgeJob,
+  getStaffAwardRequest,
+  listAwardRequests,
+  listEvidencePasses,
   normalizeDefinition,
   ownerRangeFrom,
   parseOwnerBounds,
   parseOwnerKind,
   shouldEnqueueOnSave,
+  skipsBadgeJob,
   type BadgeDraft,
 } from '@/server/services/badges/index.js';
 import { parseValueExpr } from '@/server/services/badges/engine/valueExpr.js';
@@ -363,6 +369,7 @@ router.post('/definitions', async (req: Request, res: Response) => {
   if (shouldEnqueueOnSave({
     previousExpression: null,
     nextBackfill: normalized.value.backfill,
+    nextGrant: normalized.value.grant,
     nextParams: normalized.value.params,
   })) {
     await enqueueBadgeJob({
@@ -390,6 +397,7 @@ router.put('/definitions/:id', async (req: Request, res: Response) => {
   if (shouldEnqueueOnSave({
     previousExpression,
     nextBackfill: normalized.value.backfill,
+    nextGrant: normalized.value.grant,
     nextParams: normalized.value.params,
   })) {
     await enqueueBadgeJob({
@@ -405,6 +413,10 @@ router.post('/definitions/:id/recompute', async (req: Request, res: Response) =>
   const row = await BadgeDefinition.findByPk(Number(req.params.id));
   if (!row) {
     res.status(404).json({ error: 'Badge not found' });
+    return;
+  }
+  if (skipsBadgeJob({ grant: row.grantMode, backfill: row.backfill })) {
+    res.status(400).json({ error: 'This badge is not processed by the worker' });
     return;
   }
   const ownerKind = parseOwnerKind(req.body?.ownerKind) ?? (row.audience === 'creator' ? 'creator' : 'player');
@@ -461,49 +473,91 @@ router.delete('/sets/:id', async (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+function awardViewer(req: Request) {
+  const user = req.user;
+  if (!user?.id) return null;
+  return { id: user.id, playerId: user.playerId ?? null, permissionFlags: user.permissionFlags };
+}
+
+function sendAwardError(res: Response, error: unknown): boolean {
+  if (error instanceof BadgeAwardRequestError) {
+    res.status(error.status).json({
+      error: error.message,
+      code: error.code,
+      ...(error.details ? { details: error.details } : {}),
+    });
+    return true;
+  }
+  return false;
+}
+
+router.get('/reviews/passes', async (req: Request, res: Response) => {
+  const user = awardViewer(req);
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  const ownerId = Number(req.query.ownerId);
+  if (!Number.isInteger(ownerId) || ownerId <= 0) {
+    res.status(400).json({ error: 'Owner is required' });
+    return;
+  }
+  const audience = req.query.ownerType === 'creator' ? 'creator' : 'player';
+  const query = typeof req.query.query === 'string' ? req.query.query : '';
+  try {
+    res.json({
+      passes: await listEvidencePasses(user, audience, ownerId, query, { requireOwner: false }),
+    });
+  } catch (error) {
+    if (!sendAwardError(res, error)) throw error;
+  }
+});
+
+router.get('/reviews/:id', async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid request' });
+    return;
+  }
+  try {
+    res.json({ review: await getStaffAwardRequest(id) });
+  } catch (error) {
+    if (!sendAwardError(res, error)) throw error;
+  }
+});
+
 router.get('/reviews', async (req: Request, res: Response) => {
   const status = typeof req.query.status === 'string' ? req.query.status : 'pending';
-  const reviews = await BadgeReview.findAll({
-    where: { status },
-    order: [['id', 'DESC']],
-    limit: 100,
-  });
+  const reviews = await listAwardRequests({ status });
   res.json({ reviews });
 });
 
+router.post('/reviews', async (req: Request, res: Response) => {
+  const user = awardViewer(req);
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  try {
+    const review = await createStaffGrant(user, req.body ?? {});
+    res.json({ review });
+  } catch (error) {
+    if (!sendAwardError(res, error)) throw error;
+  }
+});
+
 router.post('/reviews/:id/decision', async (req: Request, res: Response) => {
-  const review = await BadgeReview.findByPk(Number(req.params.id));
-  if (!review) {
-    res.status(404).json({ error: 'Review not found' });
+  const user = awardViewer(req);
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const decision = req.body?.decision === 'approved' ? 'approved' : req.body?.decision === 'rejected' ? 'rejected' : '';
-  if (!decision) {
-    res.status(400).json({ error: 'Decision must be approved or rejected' });
-    return;
+  try {
+    const review = await decideAwardRequest(user, Number(req.params.id), req.body ?? {});
+    res.json({ review });
+  } catch (error) {
+    if (!sendAwardError(res, error)) throw error;
   }
-  const videoUrl = typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.trim() : review.videoUrl;
-  if (decision === 'approved' && !videoUrl) {
-    res.status(400).json({ error: 'An approved badge needs a video URL' });
-    return;
-  }
-  await review.update({
-    status: decision,
-    videoUrl: videoUrl || '',
-    reviewerId: req.user?.id ?? null,
-    reviewedAt: new Date(),
-  });
-  const pass = await db().query<{ levelId: number }>(
-    'SELECT levelId FROM passes WHERE id = :id',
-    { replacements: { id: review.passId }, type: QueryTypes.SELECT },
-  );
-  if (pass[0]?.levelId) {
-    await enqueueBadgeJob({
-      scope: 'dirty',
-      dirt: { levels: [Number(pass[0].levelId)] },
-    });
-  }
-  res.json({ review });
 });
 
 router.get('/owner-bounds', async (_req: Request, res: Response) => {

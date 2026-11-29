@@ -60,3 +60,44 @@ export function applyGrant(input: {
     snapshotIds,
   };
 }
+
+/** One manager approval adds one stored award. The expression is not used for the number. */
+export function nextAwardState(
+  previous: StoredBadge | null,
+  labels: readonly TierLabel[],
+  passId: number | null,
+  now: string,
+): StoredBadge {
+  const tier = Math.max(0, Math.floor(Number(previous?.tier) || 0)) + 1;
+  return {
+    tier,
+    credit: tier,
+    barFrom: 0,
+    barTo: tier,
+    barValue: tier,
+    provingPassIds: passId != null ? [passId] : (previous?.provingPassIds ?? []),
+    earnedAt: previous?.earnedAt ?? now,
+    tierLabel: labelForTier(labels, tier),
+    snapshotIds: previous?.snapshotIds ?? null,
+  };
+}
+
+/** Reverse one manager award. A stored tier of 0 stays empty. */
+export function undoAwardState(
+  previous: StoredBadge | null,
+  labels: readonly TierLabel[],
+): StoredBadge {
+  const current = Math.max(0, Math.floor(Number(previous?.tier) || 0));
+  const tier = Math.max(0, current - 1);
+  return {
+    tier,
+    credit: tier,
+    barFrom: 0,
+    barTo: tier,
+    barValue: tier,
+    provingPassIds: previous?.provingPassIds ?? [],
+    earnedAt: tier > 0 ? previous?.earnedAt ?? null : null,
+    tierLabel: labelForTier(labels, tier),
+    snapshotIds: previous?.snapshotIds ?? null,
+  };
+}

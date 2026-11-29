@@ -15,8 +15,20 @@ export {
   parseOwnerBounds,
   parseOwnerKind,
 } from './jobs/owners.js';
-export { definitionExpression, shouldEnqueueOnSave } from './jobs/definitionSave.js';
+export { definitionExpression, shouldEnqueueOnSave, skipsBadgeJob } from './jobs/definitionSave.js';
 export { registerBadgeHooks } from './jobs/hooks.js';
 export { startBadgeJobWorker, stopBadgeJobWorker } from './jobs/worker.js';
 export { logBadgeFailure, snapshotMissingPasses } from './catalog/snapshot.js';
 export { readOwnerBadges, saveOwnerEquips } from './present/read.js';
+export {
+  BadgeAwardRequestError,
+  createAwardRequest,
+  createStaffGrant,
+  decideAwardRequest,
+  getOwnAwardRequest,
+  getStaffAwardRequest,
+  listAwardRequests,
+  listEvidencePasses,
+  updateOwnAwardRequest,
+  withdrawOwnAwardRequest,
+} from './requests/awardRequest.js';
