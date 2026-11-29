@@ -199,6 +199,49 @@ BadgeReview.init(
   { sequelize, tableName: 'badge_reviews' },
 );
 
+export type BadgeAwardRequestStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn';
+
+export class BadgeAwardRequest extends Model {
+  declare id: number;
+  declare definitionId: number;
+  declare requesterUserId: string;
+  declare ownerType: 'player' | 'creator';
+  declare ownerId: number;
+  declare passId: number | null;
+  declare videoUrl: string | null;
+  declare reason: string;
+  declare status: BadgeAwardRequestStatus;
+  declare publicNote: string | null;
+  declare internalNote: string | null;
+  declare discordMessageUrl: string | null;
+  declare discordPostError: string | null;
+  declare lastActorUserId: string | null;
+  declare resolvedAt: Date | null;
+  declare createdAt: Date;
+  declare updatedAt: Date;
+}
+
+BadgeAwardRequest.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    definitionId: { type: DataTypes.INTEGER, allowNull: false },
+    requesterUserId: { type: DataTypes.UUID, allowNull: false },
+    ownerType: { type: DataTypes.STRING(16), allowNull: false },
+    ownerId: { type: DataTypes.INTEGER, allowNull: false },
+    passId: { type: DataTypes.INTEGER, allowNull: true },
+    videoUrl: { type: DataTypes.TEXT, allowNull: true },
+    reason: { type: DataTypes.TEXT, allowNull: false },
+    status: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'pending' },
+    publicNote: { type: DataTypes.TEXT, allowNull: true },
+    internalNote: { type: DataTypes.TEXT, allowNull: true },
+    discordMessageUrl: { type: DataTypes.STRING(512), allowNull: true },
+    discordPostError: { type: DataTypes.STRING(500), allowNull: true },
+    lastActorUserId: { type: DataTypes.UUID, allowNull: true },
+    resolvedAt: { type: DataTypes.DATE, allowNull: true },
+  },
+  { sequelize, tableName: 'badge_award_requests' },
+);
+
 export class BadgeJob extends Model {
   declare id: number;
   declare scope: string;

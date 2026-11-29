@@ -61,6 +61,7 @@ import {
   BadgeState,
   BadgeEquip,
   BadgeReview,
+  BadgeAwardRequest,
   BadgeJob,
 } from './badges/index.js';
 import Artist from './artists/Artist.js';
@@ -202,6 +203,7 @@ export const db = {
     BadgeState,
     BadgeEquip,
     BadgeReview,
+    BadgeAwardRequest,
     BadgeJob,
     Artist,
     ArtistAlias,

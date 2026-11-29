@@ -293,10 +293,6 @@ export async function loadBadgeCatalog(options: {
     }
   }
 
-  const reviews = await rows<{ definitionId: number; passId: number; status: string }>(
-    'SELECT definitionId, passId, status FROM badge_reviews',
-  );
-
   return {
     charts: chartFacts,
     links: linkMap,
@@ -304,11 +300,8 @@ export async function loadBadgeCatalog(options: {
     packLevels,
     passes: passFacts,
     world,
-    reviews: reviews.map((row) => ({
-      definitionId: Number(row.definitionId),
-      passId: Number(row.passId),
-      status: row.status === 'approved' || row.status === 'rejected' ? row.status : 'pending',
-    })),
+    // Manual awards live in badge_award_requests. The worker never writes badge_reviews.
+    reviews: [],
     ratingsByUser,
     playerUsers,
     creatorUsers,

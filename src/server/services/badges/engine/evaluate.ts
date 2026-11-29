@@ -338,12 +338,6 @@ function eligiblePasses(def: BadgeDraft, input: OwnerInput, sheet: boolean): Pas
 
 function thresholdPassOk(def: BadgeDraft, input: OwnerInput, pass: PassFact): boolean {
   const params = def.params;
-  if (def.grant === 'manualLock') {
-    const approved = input.reviews.some((review) => (
-      review.definitionId === def.id && review.passId === pass.id && review.status === 'approved'
-    ));
-    if (!approved) return false;
-  }
   const chart = chartOf(input, pass.levelId);
   const name = diffName(pass, params.useDifficultyAt);
   if (params.minSpeed != null && !(Number(pass.speed) >= params.minSpeed)) return false;
@@ -1171,7 +1165,6 @@ function chartIdentity(index: ChartIndex, mode: IdentityMode, levelId: number): 
 
 function cacheableOwnerIdentities(def: BadgeDraft, input: OwnerInput): boolean {
   return !input.frozenIds
-    && def.grant !== 'manualLock'
     && (def.backfill !== 'forward' || !input.since);
 }
 
@@ -1295,16 +1288,8 @@ function numberList(value: Value): number[] {
 }
 
 function scopedPasses(def: BadgeDraft, input: OwnerInput): PassFact[] {
-  const approved = new Set(
-    input.reviews
-      .filter((review) => review.definitionId === def.id && review.status === 'approved')
-      .map((review) => review.passId),
-  );
   const frozen = input.frozenIds ? new Set(input.frozenIds) : null;
-  return eligiblePasses(def, input, false).filter((pass) => (
-    (def.grant !== 'manualLock' || approved.has(pass.id))
-    && (!frozen || frozen.has(pass.levelId))
-  ));
+  return eligiblePasses(def, input, false).filter((pass) => !frozen || frozen.has(pass.levelId));
 }
 
 function valueScope(
@@ -1879,7 +1864,7 @@ function evaluateValue(def: BadgeDraft, input: OwnerInput): EvalResult {
     const parsed = parseValueExpr(def.params.expression || '');
     if (!parsed.ok) return result;
     const plan = planValueExpr(parsed.ast, { identityMode: def.identity, source: def.params.expression || '' });
-    const sharedOk = !input.frozenIds && def.grant !== 'manualLock' && def.backfill !== 'forward';
+    const sharedOk = !input.frozenIds && def.backfill !== 'forward';
     if (plan.pure && sharedOk) {
       let slots = input.rollups;
       if (!slots || plan.demands.some((demand) => !slots!.has(demand.key))) {
@@ -1956,19 +1941,6 @@ export function evaluateBadge(def: BadgeDraft, input: OwnerInput): EvalResult {
       break;
     default:
       result = emptyResult();
-  }
-  if (def.grant === 'manualLock' || def.backfill === 'queue') {
-    const approved = new Set(
-      input.reviews
-        .filter((review) => review.definitionId === def.id && review.status === 'approved')
-        .map((review) => review.passId),
-    );
-    const proving = result.reviewPassIds.length ? result.reviewPassIds : result.provingPassIds;
-    result.reviewPassIds = proving;
-    if (def.grant === 'manualLock' && !proving.some((id) => approved.has(id))) {
-      result.tier = 0;
-      result.earnedAt = null;
-    }
   }
   return shown(def, result);
 }

@@ -22,6 +22,12 @@ export type PublicBadgeGroup = {
   sortOrder: number;
 };
 
+export type PublicBadgePendingRequest = {
+  id: number;
+  status: 'pending';
+  createdAt: string;
+};
+
 export type PublicBadge = {
   id: number;
   name: string;
@@ -32,6 +38,8 @@ export type PublicBadge = {
   earned: boolean;
   secret: boolean;
   manual: boolean;
+  requestable: boolean;
+  pendingRequests: PublicBadgePendingRequest[];
   tier: number;
   tierLabel: string | null;
   stat: BadgeDraft['display']['stat'];
@@ -65,13 +73,23 @@ export function toPublicBadge(
   state: StoredBadge | null,
   proving: ProvingClear[],
   placement?: PublicBadgeGroup,
+  extra?: {
+    matched?: boolean;
+    requestable?: boolean;
+    pendingRequests?: PublicBadgePendingRequest[];
+  },
 ): PublicBadge | null {
   if (!def.id || !def.enabled) return null;
-  const tier = state?.tier ?? 0;
-  const earned = tier > 0;
-  if (def.secret && !earned) return null;
-  const bar = state
-    ? { from: state.barFrom, to: state.barTo, value: state.barValue }
+  const manual = def.grant === 'manualLock';
+  const matched = extra?.matched === true;
+  const storedTier = state?.tier ?? 0;
+  const earned = storedTier > 0;
+  if (manual && !earned && !matched) return null;
+  if (def.secret && !earned && !matched) return null;
+  const hideDetail = def.secret && !earned && !matched;
+  const display = earned || matched ? state : null;
+  const bar = display
+    ? { from: display.barFrom, to: display.barTo, value: display.barValue }
     : null;
   const confirm = earned && (def.confirm === 'accuracyFull' || def.confirm === 'judgementsFull')
     ? proving.map((clear) => ({ passId: clear.id, clear }))
@@ -85,20 +103,22 @@ export function toPublicBadge(
     purple: def.display.purple,
     earned,
     secret: def.secret,
-    manual: def.grant === 'manualLock',
-    tier: earned ? tier : 0,
+    manual,
+    requestable: extra?.requestable === true,
+    pendingRequests: extra?.pendingRequests ?? [],
+    tier: earned ? storedTier : 0,
     tierLabel: earned ? state?.tierLabel ?? null : null,
     stat: def.display.stat,
     unit: creditUnit(def.params.expression),
-    credit: def.secret && !earned ? null : state?.credit ?? 0,
-    bar: def.secret && !earned ? null : bar,
-    nextRequirement: def.secret && !earned
+    credit: hideDetail ? null : display?.credit ?? 0,
+    bar: hideDetail ? null : bar,
+    nextRequirement: hideDetail
       ? null
       : def.reducer === 'chase'
         ? null
         : def.reducer === 'pack' || def.reducer === 'percentOf' || def.reducer === 'coverage' || def.reducer === 'value'
-          ? state?.barTo ?? null
-          : shownRequirement(def.curve, earned ? tier + 1 : 1),
+          ? display?.barTo ?? null
+          : shownRequirement(def.curve, earned ? storedTier + 1 : 1),
     groupId: placement?.groupId ?? null,
     groupName: placement?.groupName ?? null,
     groupSortOrder: placement?.groupSortOrder ?? null,
