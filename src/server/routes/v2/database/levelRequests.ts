@@ -57,7 +57,10 @@ router.get(
     try {
       const user = viewer(req);
       if (!user) return res.status(401).json({error: 'Authentication required'});
-      const result = await levelRequestEligibility(user, Number(req.params.levelId));
+      const passIdRaw = Number(req.query.passId);
+      const result = await levelRequestEligibility(user, Number(req.params.levelId), {
+        passId: Number.isInteger(passIdRaw) && passIdRaw > 0 ? passIdRaw : undefined,
+      });
       return res.json(result);
     } catch (error) {
       return sendError(res, error, 'Failed to check request eligibility');

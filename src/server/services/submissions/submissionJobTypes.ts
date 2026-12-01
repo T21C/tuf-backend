@@ -68,6 +68,8 @@ export type SubmissionQueuePayload = {
   requestId: string;
   actorId: string | null;
   reason?: string | null;
+  ruleIds?: number[];
+  playerId?: number | null;
 };
 
 export const LEVEL_APPROVE_STEPS = [
@@ -144,6 +146,14 @@ export function parseQueuePayload(raw: string): SubmissionQueuePayload | null {
       : parsed.reason === null
         ? null
         : undefined;
+    const ruleIds = Array.isArray(parsed.ruleIds)
+      ? [...new Set(parsed.ruleIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 30)
+      : undefined;
+    const playerId = typeof parsed.playerId === 'number' && Number.isInteger(parsed.playerId) && parsed.playerId > 0
+      ? parsed.playerId
+      : parsed.playerId === null
+        ? null
+        : undefined;
     return {
       kind: parsed.kind,
       action: parsed.action,
@@ -151,6 +161,8 @@ export function parseQueuePayload(raw: string): SubmissionQueuePayload | null {
       requestId: parsed.requestId,
       actorId: typeof parsed.actorId === 'string' ? parsed.actorId : null,
       ...(reason !== undefined ? { reason } : {}),
+      ...(ruleIds ? { ruleIds } : {}),
+      ...(playerId !== undefined ? { playerId } : {}),
     };
   } catch {
     return null;

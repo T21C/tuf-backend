@@ -7,9 +7,16 @@ export type WebhookMessage = {
   channel_id?: string;
 };
 
+function siteBase(): string {
+  return String(clientUrlEnv || 'http://localhost:5173').replace(/\/$/, '');
+}
+
 export function levelUrl(levelId: number): string {
-  const base = String(clientUrlEnv || 'http://localhost:5173').replace(/\/$/, '');
-  return `${base}/levels/${levelId}`;
+  return `${siteBase()}/levels/${levelId}`;
+}
+
+export function passUrl(passId: number): string {
+  return `${siteBase()}/passes/${passId}`;
 }
 
 export async function executeWebhook(

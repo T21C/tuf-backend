@@ -61,6 +61,8 @@ import EvidenceService from '@/server/services/data/EvidenceService.js';
 import { roleSyncService } from '@/server/services/accounts/RoleSyncService.js';
 import { notifyPassSubmissionOutcome } from '@/server/services/notifications/passSubmissionNotify.js';
 import { echoPassDecline } from '@/server/services/submissions/passDeclineEcho.js';
+import { applyPassRules } from '@/server/services/rules/ruleEnforcementService.js';
+import { finalizePlayerBanSideEffects } from '@/server/services/accounts/PlayerBanService.js';
 import { notifyChartCleared } from '@/server/services/notifications/chartClearNotify.js';
 import { notifyChartSubmission } from '@/server/services/notifications/levelSubmissionNotify.js';
 import { resolveLevelCreatedAtFromVideoLink } from '@/misc/utils/data/levelCreatedAtFromVideoLink.js';
@@ -916,7 +918,9 @@ async function processPassDecline(
   actorId: string | null,
   onStep: OnStep,
   reason: string | null = null,
-): Promise<{ levelId?: number | null; passId?: number | null }> {
+  ruleIds: number[] = [],
+  playerId: number | null = null,
+): Promise<{ levelId?: number | null; passId?: number | null; reason?: string | null }> {
   await onStep('validate');
   let transaction: Transaction | undefined;
   try {
@@ -935,16 +939,36 @@ async function processPassDecline(
     if (submission.isLocked) throw new Error('Submission is locked');
 
     await onStep('notify');
+    let declineReason = reason;
+    let banPlayer: Awaited<ReturnType<typeof applyPassRules>>['banPlayer'] = null;
+    if (ruleIds.length) {
+      const applied = await applyPassRules({
+        ruleIds,
+        playerId: playerId ?? submission.assignedPlayerId ?? null,
+        actorId,
+        submissionId: submission.id,
+        note: reason,
+        transaction,
+      });
+      declineReason = applied.reasonText;
+      banPlayer = applied.banPlayer;
+    }
     await submission.update({ status: 'declined' }, { transaction });
     await notifyPassSubmissionOutcome({
       submission,
       outcome: 'declined',
       passId: null,
       actorId,
-      reason,
+      reason: declineReason,
       transaction,
     });
     await transaction.commit();
+    transaction = undefined;
+    if (banPlayer) {
+      await finalizePlayerBanSideEffects(banPlayer).catch((error) => {
+        logger.warn('Failed to refresh leaderboards after a pass-rule ban', error);
+      });
+    }
     await safeSyncPendingSubmissionDocument('pass', submissionId);
     await echoPassDecline({
       submissionId: submission.id,
@@ -957,9 +981,9 @@ async function processPassDecline(
       videoLink: submission.videoLink,
       submitterUserId: submission.userId,
       actorId,
-      reason,
+      reason: declineReason,
     });
-    return { levelId: submission.levelId ?? null };
+    return { levelId: submission.levelId ?? null, reason: declineReason };
   } catch (error) {
     if (transaction) await safeTransactionRollback(transaction, logger);
     throw error;
@@ -969,7 +993,7 @@ async function processPassDecline(
 export async function processQueuedSubmission(
   payload: SubmissionQueuePayload,
   onStep: OnStep,
-): Promise<{ levelId?: number | null; passId?: number | null }> {
+): Promise<{ levelId?: number | null; passId?: number | null; reason?: string | null }> {
   if (payload.kind === 'level' && payload.action === 'approve') {
     return processLevelApprove(payload.itemId, payload.actorId, onStep);
   }
@@ -980,5 +1004,12 @@ export async function processQueuedSubmission(
   if (payload.kind === 'pass' && payload.action === 'approve') {
     return processPassApprove(payload.itemId, payload.actorId, onStep);
   }
-  return processPassDecline(payload.itemId, payload.actorId, onStep, payload.reason ?? null);
+  return processPassDecline(
+    payload.itemId,
+    payload.actorId,
+    onStep,
+    payload.reason ?? null,
+    payload.ruleIds ?? [],
+    payload.playerId ?? null,
+  );
 }

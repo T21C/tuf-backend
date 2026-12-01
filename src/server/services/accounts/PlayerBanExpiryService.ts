@@ -2,7 +2,8 @@ import {CronJob} from 'cron';
 import {Op} from 'sequelize';
 import Player from '@/models/players/Player.js';
 import {logger} from '@/server/services/core/LoggerService.js';
-import {setPlayerBanStatus, setRerateRequestBanStatus} from '@/server/services/accounts/PlayerBanService.js';
+import {setRerateRequestBanStatus} from '@/server/services/accounts/PlayerBanService.js';
+import {promoteDueRuleIncidents, releaseExpiredPlayerBan} from '@/server/services/rules/ruleEnforcementService.js';
 import User from '@/models/auth/User.js';
 import {hasFlag} from '@/misc/utils/auth/permissionUtils.js';
 import {permissionFlags} from '@/config/constants.js';
@@ -43,7 +44,7 @@ export class PlayerBanExpiryService {
       let unbanned = 0;
       for (const row of duePlayers) {
         try {
-          await setPlayerBanStatus(row.id, {isBanned: false});
+          await releaseExpiredPlayerBan(row.id);
           unbanned += 1;
         } catch (err) {
           logger.error('[PlayerBanExpiry] Failed to expire player ban', {
@@ -51,6 +52,13 @@ export class PlayerBanExpiryService {
             message: err instanceof Error ? err.message : String(err),
           });
         }
+      }
+      try {
+        await promoteDueRuleIncidents();
+      } catch (err) {
+        logger.error('[PlayerBanExpiry] Failed to promote rule warnings', {
+          message: err instanceof Error ? err.message : String(err),
+        });
       }
 
       if (duePlayers.length > 0) {

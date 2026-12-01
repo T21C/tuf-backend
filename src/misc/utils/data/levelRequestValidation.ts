@@ -6,7 +6,13 @@ export const LEVEL_REQUEST_TYPES = [
   'tag',
   'curation',
   'curation_rerate',
+  'level_report',
+  'pass_report',
 ] as const;
+
+export const REPORT_REQUEST_TYPES = ['level_report', 'pass_report'] as const;
+export const REPORT_OTHER_SLUG = 'other';
+export const REPORT_REASON_MIN_LENGTH = 10;
 
 export type LevelRequestType = (typeof LEVEL_REQUEST_TYPES)[number];
 
@@ -98,6 +104,10 @@ export function isLevelRequestType(value: unknown): value is LevelRequestType {
 
 export function isCurationRequestType(type: string): type is 'curation' | 'curation_rerate' {
   return type === 'curation' || type === 'curation_rerate';
+}
+
+export function isReportRequestType(type: string): type is 'level_report' | 'pass_report' {
+  return type === 'level_report' || type === 'pass_report';
 }
 
 export function curationRequestTypeForLevel(hasCuration: boolean): 'curation' | 'curation_rerate' {

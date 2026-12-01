@@ -135,6 +135,17 @@ import BotMod from './misc/BotMod.js';
 import BotModLink from './misc/BotModLink.js';
 import BotModRelease from './misc/BotModRelease.js';
 import TranslationContributor from './misc/TranslationContributor.js';
+import {
+  RuleGroup,
+  RuleGroupLocale,
+  Rule,
+  RuleLocale,
+  RulePolicy,
+  RuleAction,
+  RuleIncident,
+  PlayerSanction,
+  LevelRuleAssignment,
+} from './rules/index.js';
 // Create db object with models first
 export const db = {
   sequelize,
@@ -275,6 +286,15 @@ export const db = {
     BotModLink,
     BotModRelease,
     TranslationContributor,
+    RuleGroup,
+    RuleGroupLocale,
+    Rule,
+    RuleLocale,
+    RulePolicy,
+    RuleAction,
+    RuleIncident,
+    PlayerSanction,
+    LevelRuleAssignment,
   },
 };
 

@@ -182,6 +182,8 @@ export interface IPlayer extends IBaseModel {
   /** Temporary rerate-request restriction expiry. */
   rerateRequestBannedUntil?: Date | null;
   isSubmissionsPaused: boolean;
+  passWarningBanCount?: number;
+  passPermanentAppealUsed?: boolean;
   pfp?: string | null;
   bio?: string | null;
   /** Whitelisted relative path under `client/public/banners`. */

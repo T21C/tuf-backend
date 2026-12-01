@@ -70,6 +70,9 @@ import {
   isLevelRequestAction,
   isLevelRequestStatus,
   isLevelRequestType,
+  isReportRequestType,
+  REPORT_OTHER_SLUG,
+  REPORT_REASON_MIN_LENGTH,
   normalizePositiveIdList,
   normalizePguRequest,
   openRequestTypesFor,
@@ -81,13 +84,13 @@ import {
   rerateComparisonLabel,
   tagRequestIssue,
   rerateCooldownRemainingMs,
-  type LevelRequestAction,
   type LevelRequestStatus,
   type LevelRequestType,
 } from '@/misc/utils/data/levelRequestValidation.js';
 import { isRequestableLevelTag, loadSerializedAssignedTags } from '@/server/services/data/levelTagGroupService.js';
 import { isAutomaticLevelTagName } from '@/misc/utils/data/automaticLevelTags.js';
 import { isSilentCurationAnnouncementName } from '@/misc/utils/data/curationTypeFamilies.js';
+import { listPublicCatalog } from '@/server/services/rules/ruleCatalogService.js';
 import { getArtistDisplayName } from '@/misc/utils/data/levelHelpers.js';
 import {
   REQUEST_SEARCH_MAX_Q,
@@ -231,6 +234,85 @@ async function assertNoOpenRequest(levelId: number, type: LevelRequestType, user
       own: Boolean(userId && open.requesterUserId === userId),
     });
   }
+}
+
+async function assertNoOpenReport(
+  type: 'level_report' | 'pass_report',
+  userId: string,
+  item: {levelId: number; passId?: number},
+  exceptId?: number,
+) {
+  const where: Record<string, unknown> = {
+    type,
+    requesterUserId: userId,
+    status: {[Op.notIn]: TERMINAL_LEVEL_REQUEST_STATUSES},
+  };
+  if (exceptId) where.id = {[Op.ne]: exceptId};
+  if (type === 'level_report') {
+    where.levelId = item.levelId;
+    const open = await LevelRequest.findOne({where, attributes: ['id']});
+    if (open) {
+      throw new LevelRequestError(409, 'open_report', 'This level already has an active report.', {
+        own: true,
+        item: 'level',
+      });
+    }
+    return;
+  }
+  const passId = Number(item.passId);
+  if (!Number.isInteger(passId) || passId <= 0) return;
+  where.levelId = item.levelId;
+  const opens = await LevelRequest.findAll({where, attributes: ['id', 'payload']});
+  const clash = opens.find((row) => Number(row.payload?.passId) === passId);
+  if (clash) {
+    throw new LevelRequestError(409, 'open_report', 'This pass already has an active report.', {
+      own: true,
+      item: 'pass',
+    });
+  }
+}
+
+async function loadReportPass(levelId: number, rawPassId: unknown): Promise<Pass> {
+  const passId = Number(rawPassId);
+  if (!Number.isInteger(passId) || passId <= 0) {
+    throw new LevelRequestError(400, 'pass', 'Choose a pass to report');
+  }
+  const pass = await Pass.findByPk(passId, {attributes: ['id', 'levelId', 'isDeleted']});
+  if (!pass || pass.isDeleted) {
+    throw new LevelRequestError(404, 'missing_pass', 'Pass not found');
+  }
+  if (pass.levelId !== levelId) {
+    throw new LevelRequestError(400, 'pass_level', 'That pass is not on this level');
+  }
+  return pass;
+}
+
+async function buildReportPayload(
+  type: 'level_report' | 'pass_report',
+  body: Record<string, unknown>,
+  level: Level,
+): Promise<Record<string, unknown>> {
+  const slug = String(body.ruleSlug ?? '').trim();
+  if (!slug) throw new LevelRequestError(400, 'rule', 'Choose a rule');
+  let ruleId: number | null = null;
+  let ruleTitle = 'Other';
+  if (slug !== REPORT_OTHER_SLUG) {
+    const scope = type === 'pass_report' ? 'pass' : 'level';
+    const catalog = await listPublicCatalog(scope, 'en');
+    const groups = type === 'pass_report'
+      ? catalog.groups.filter((group) => group.role === 'offense')
+      : catalog.groups;
+    const rule = groups.flatMap((group) => group.rules).find((row) => row.slug === slug);
+    if (!rule) throw new LevelRequestError(400, 'rule', 'Choose a valid rule');
+    ruleId = rule.id;
+    ruleTitle = rule.title || rule.slug;
+  }
+  const payload: Record<string, unknown> = {ruleSlug: slug, ruleId, ruleTitle};
+  if (type === 'pass_report') {
+    const pass = await loadReportPass(level.id, body.passId);
+    payload.passId = pass.id;
+  }
+  return payload;
 }
 
 async function levelHasCuration(levelId: number): Promise<boolean> {
@@ -619,11 +701,13 @@ async function buildPayload(type: LevelRequestType, body: Record<string, unknown
     };
   }
 
+  if (isReportRequestType(type)) return buildReportPayload(type, body, level);
+
   throw new LevelRequestError(400, 'type', 'Choose a request type');
 }
 
-function readReason(type: LevelRequestType, raw: unknown): string {
-  const required = type === 'rerate' || type === 'curation_rerate';
+function readReason(type: LevelRequestType, raw: unknown, extra?: {required?: boolean}): string {
+  const required = extra?.required ?? (type === 'rerate' || type === 'curation_rerate' || isReportRequestType(type));
   const parsed = parseLargeText(raw, {required, label: 'Reason'});
   if (!parsed.ok) {
     throw new LevelRequestError(
@@ -631,6 +715,14 @@ function readReason(type: LevelRequestType, raw: unknown): string {
       parsed.code === 'length' ? 'reason_length' : 'reason',
       parsed.message,
       {max: parsed.max},
+    );
+  }
+  if (isReportRequestType(type) && parsed.value.length < REPORT_REASON_MIN_LENGTH) {
+    throw new LevelRequestError(
+      400,
+      'reason_min',
+      `Reason must be at least ${REPORT_REASON_MIN_LENGTH} characters`,
+      {min: REPORT_REASON_MIN_LENGTH},
     );
   }
   return parsed.value;
@@ -680,7 +772,9 @@ async function notifyRequester(
     options?.settledDiffId ?? level?.diffId ?? null,
     options?.transaction,
   ) || level?.difficulty?.name || null;
-  const includeNote = event === 'note' || status === 'rejected';
+  const isReport = isReportRequestType(request.type);
+  const includeNote = event === 'note' || status === 'rejected' || (isReport && status === 'completed');
+  const ruleTitle = typeof request.payload?.ruleTitle === 'string' ? request.payload.ruleTitle : null;
 
   await notificationService.notify({
     type: NOTIFICATION_TYPES.RequestUpdated,
@@ -697,6 +791,10 @@ async function notifyRequester(
       actorName,
       requestedRating,
       previousDifficulty,
+      ...(isReport ? {
+        reportItem: request.type === 'pass_report' ? 'pass' : 'level',
+        ruleTitle,
+      } : {}),
       settledDifficulty,
     },
     recipients: {userIds: [request.requesterUserId]},
@@ -793,6 +891,13 @@ export async function serializeLevelRequest(
     ],
   });
   const payload = request.payload || {};
+  const reportedPassId = request.type === 'pass_report' ? Number(payload.passId) : 0;
+  const reportedPassRow = reportedPassId > 0
+    ? await Pass.findByPk(reportedPassId, {
+      attributes: ['id', 'videoLink', 'speed', 'playerId', 'isDeleted'],
+      include: [{model: Player, as: 'player', attributes: ['id', 'name'], required: false}],
+    })
+    : null;
   const comparisonIds = Array.isArray(payload.comparisons)
     ? payload.comparisons.map((row) => Number((row as {levelId?: number}).levelId)).filter((id) => id > 0)
     : [];
@@ -852,6 +957,17 @@ export async function serializeLevelRequest(
     publicNote: request.publicNote,
     internalNote: includeInternal ? request.internalNote : null,
     payload,
+    reportedPass: reportedPassRow
+      ? {
+          id: reportedPassRow.id,
+          videoLink: reportedPassRow.videoLink,
+          speed: reportedPassRow.speed,
+          playerId: reportedPassRow.playerId,
+          player: reportedPassRow.player
+            ? {id: reportedPassRow.player.id, name: reportedPassRow.player.name}
+            : null,
+        }
+      : null,
     immediateSettle: request.immediateSettle,
     discordMessageUrl: request.discordMessageUrl,
     discordThreadClosed: request.discordThreadClosed === true,
@@ -1014,7 +1130,15 @@ export async function createLevelRequest(user: Viewer, levelId: number, body: Re
     assertCurationRequestSlot(type, await levelHasCuration(levelId));
     assertNotOnCurationPage(level);
   }
-  await assertNoOpenRequest(levelId, type, user.id);
+  if (isReportRequestType(type)) {
+    if (type === 'pass_report') await loadReportPass(levelId, body.passId);
+    await assertNoOpenReport(type, user.id, {
+      levelId,
+      passId: type === 'pass_report' ? Number(body.passId) : undefined,
+    });
+  } else {
+    await assertNoOpenRequest(levelId, type, user.id);
+  }
   if (type === 'rerate') await assertRerateCooldown(levelId);
   const reason = readReason(type, body.reason);
   let ingested: IngestedLevelZip | null = null;
@@ -1063,7 +1187,9 @@ export async function updateOwnLevelRequest(user: Viewer, requestId: number, bod
     assertCurationRequestSlot(request.type, await levelHasCuration(request.levelId));
     assertNotOnCurationPage(level);
   }
-  const reason = body.reason === undefined ? request.reason : readReason(request.type, body.reason);
+  const reason = body.reason === undefined
+    ? (isReportRequestType(request.type) ? readReason(request.type, request.reason) : request.reason)
+    : readReason(request.type, body.reason);
   const nextKind = request.type === 'info_change'
     ? (typeof body.kind === 'string' ? body.kind : request.payload?.kind)
     : null;
@@ -1253,9 +1379,13 @@ export async function listLevelRequests(user: Viewer, query: Record<string, unkn
   return {results, total: rows.count, limit, offset};
 }
 
-export async function levelRequestEligibility(user: Viewer, levelId: number) {
+export async function levelRequestEligibility(
+  user: Viewer,
+  levelId: number,
+  options?: {passId?: number},
+) {
   const player = await loadViewerPlayer(user);
-  const types: LevelRequestType[] = ['rerate', 'info_change', 'tag', 'curation', 'curation_rerate'];
+  const types: LevelRequestType[] = [...LEVEL_REQUEST_TYPES];
   const result: Record<string, {allowed: boolean; code: string | null; own?: boolean}> = {};
   let level: Level | null = null;
   try {
@@ -1282,7 +1412,17 @@ export async function levelRequestEligibility(user: Viewer, levelId: number) {
         assertCurationRequestSlot(type, hasCuration);
         assertNotOnCurationPage(level);
       }
-      await assertNoOpenRequest(level.id, type, user.id);
+      if (isReportRequestType(type)) {
+        if (type === 'pass_report' && options?.passId != null) {
+          await loadReportPass(level.id, options.passId);
+        }
+        await assertNoOpenReport(type, user.id, {
+          levelId: level.id,
+          passId: type === 'pass_report' ? options?.passId : undefined,
+        });
+      } else {
+        await assertNoOpenRequest(level.id, type, user.id);
+      }
       result[type] = {allowed: true, code: null};
     } catch (error) {
       const own = error instanceof LevelRequestError && typeof error.details?.own === 'boolean'
