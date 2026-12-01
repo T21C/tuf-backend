@@ -58,6 +58,28 @@ export const checkLevelOwnership = async (
   return { canEdit, errorMessage };
 };
 
+/**
+ * Explicit chart owner, or a charter on a level with at most two charters.
+ * Super admins are not included unless they also match one of those credits.
+ */
+export const isLevelOwner = async (
+  levelId: number,
+  user: any,
+  transaction?: Transaction,
+): Promise<boolean> => {
+  if (!user?.creatorId) return false;
+  const credits = await LevelCredit.findAll({
+    where: {levelId},
+    transaction,
+  });
+  const sameCreator = (credit: LevelCredit) => credit.creatorId === user.creatorId;
+  if (credits.some((credit) => sameCreator(credit) && credit.isOwner)) return true;
+  const charters = credits.filter(
+    (credit) => credit.role?.toLowerCase() === CreditRole.CHARTER,
+  );
+  return charters.length <= 2 && charters.some(sameCreator);
+};
+
 export const canManageLevelCredits = async (
   levelId: number,
   user: any,

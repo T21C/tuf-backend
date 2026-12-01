@@ -44,6 +44,8 @@ const PUBLIC_ADMIN_READS: readonly RegExp[] = [
   // still needs a logged-in user for myRated hide/only (Auth on the route).
   /^\/rating\/zen\/deal$/,
   /^\/statistics\/ratings-per-user$/,
+  // Curation rating page: same public count board, counting curation votes.
+  /^\/statistics\/curation-ratings-per-user$/,
   // Level-page confirmed rating popup loads career accuracy for anonymous visitors.
   /^\/statistics\/rating-accuracy$/,
 ];

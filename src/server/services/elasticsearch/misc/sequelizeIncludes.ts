@@ -66,6 +66,7 @@ export const LEVEL_INCLUDES: Includeable[] = [
         model: CurationType,
         as: 'types',
         attributes: ['id'],
+        through: {attributes: ['hiddenOnLevel']},
       },
     ],
   },

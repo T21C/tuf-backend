@@ -9,6 +9,10 @@ import {
   type CurationFlowId,
 } from '@/misc/utils/data/curationFlow.js';
 import {sanitizeTextInput} from '@/misc/utils/Utility.js';
+import {
+  assertCurationQueueCanTurnOn,
+  CurationBlockedByCreatorError,
+} from '@/misc/utils/data/curationVisibility.js';
 
 export class CurationQueueError extends Error {
   status: number;
@@ -18,6 +22,21 @@ export class CurationQueueError extends Error {
     this.status = status;
     this.code = code;
     this.name = 'CurationQueueError';
+  }
+}
+
+/** Throw when a creator block prevents turning the curation queue on. */
+export function assertCurationQueueOpen(
+  level: {toCuration?: unknown; curationBlockedByCreator?: unknown},
+  nextToCuration: boolean,
+): void {
+  try {
+    assertCurationQueueCanTurnOn(level, nextToCuration);
+  } catch (error) {
+    if (error instanceof CurationBlockedByCreatorError) {
+      throw new CurationQueueError(error.status, error.code, error.message);
+    }
+    throw error;
   }
 }
 
@@ -119,7 +138,7 @@ export async function openLevelOnCurationPage(
   },
 ): Promise<{rating: CurationRating; created: boolean}> {
   const level = await Level.findByPk(levelId, {
-    attributes: ['id', 'toCuration', 'isDeleted', 'isHidden'],
+    attributes: ['id', 'toCuration', 'isDeleted', 'isHidden', 'curationBlockedByCreator'],
     transaction: options.transaction,
     lock: true,
   });
@@ -135,6 +154,7 @@ export async function openLevelOnCurationPage(
   if (level.toCuration) {
     throw new CurationQueueError(409, 'unsettled', 'This level is still on the curation page');
   }
+  assertCurationQueueOpen(level, true);
   const opened = await ensureOpenCurationRating(levelId, options.transaction);
   await level.update({
     toCuration: true,

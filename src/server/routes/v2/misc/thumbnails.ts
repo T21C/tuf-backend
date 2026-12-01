@@ -28,6 +28,7 @@ import { htmlToPng, formatAxiosError } from './media.js';
 import { formatNumber } from '@/server/routes/v2/webhooks/embeds.js';
 import dotenv from 'dotenv';
 import { sortCurationTypesByOrder } from '@/misc/utils/data/curationOrdering.js';
+import { visibleCurationTypes } from '@/misc/utils/data/curationVisibility.js';
 import LevelTag from '@/models/levels/LevelTag.js';
 import { getSongDisplayName, getArtistDisplayName, formatDuration } from '@/misc/utils/data/levelHelpers.js';
 import { getVideoProvider, getYouTubeThumbnailUrl } from '@/misc/utils/data/videoLinkParts.js';
@@ -296,7 +297,7 @@ const handleLevelStyleThumbnail = async (req: Request, res: Response) => {
             where: {id: levelId},
             include: [
               {model: Curation, as: 'curations', include: [
-                {model: CurationType, as: 'types', attributes: ['icon', 'groupSortOrder', 'sortOrder', 'id', 'name'], through: { attributes: [] }}
+                {model: CurationType, as: 'types', attributes: ['icon', 'groupSortOrder', 'sortOrder', 'id', 'name'], through: { attributes: ['hiddenOnLevel'] }}
               ]},
               {model: Difficulty, as: 'difficulty'},
               {model: LevelCredit, as: 'levelCredits',
@@ -451,7 +452,7 @@ const handleLevelStyleThumbnail = async (req: Request, res: Response) => {
           const curationRow = (level as { curations?: Curation[] }).curations?.[0];
           const HIDDEN_CURATION_ARC_TYPE_NAMES = new Set(['C0', 'V0']);
           const curationIconsSorted = curationRow?.types
-            ? sortCurationTypesByOrder(curationRow.types as CurationType[])
+            ? sortCurationTypesByOrder(visibleCurationTypes(curationRow.types as CurationType[]))
                 .filter((t) => !HIDDEN_CURATION_ARC_TYPE_NAMES.has((t as any)?.name ?? ''))
                 .slice(0, 4)
             : [];

@@ -41,6 +41,7 @@ import {
   serializeCurationJson,
   sortCurationsByTypeOrder,
 } from '@/misc/utils/data/curationOrdering.js';
+import {publicCurationsForDisplay} from '@/misc/utils/data/curationVisibility.js';
 import { parseFacetQueryString } from '@/misc/utils/search/facetQuery.js';
 import { annotateLevelsWithLikeState } from '@/misc/utils/data/levelLikeState.js';
 import { annotateLevelsWithClearState, fetchClearSets, flagsFromClearSets } from '@/misc/utils/data/levelClearState.js';
@@ -513,7 +514,7 @@ router.get(
         {
           model: CurationType,
           as: 'types',
-          through: { attributes: [] },
+          through: { attributes: ['hiddenOnLevel'] },
         },
         {
           model: CurationSchedule,
@@ -592,8 +593,11 @@ router.get(
       return res.status(404).json({ error: 'Level not found' });
     }
     const sortedCurations = sortCurationsByTypeOrder(curationsRows as Curation[]);
-    const themeCuration = pickThemeCuration(sortedCurations as Curation[]);
     const mergedSchedules = sortedCurations.flatMap((c) => c.curationSchedules || []);
+    const visibleCurations = sortCurationsByTypeOrder(
+      publicCurationsForDisplay(sortedCurations as Curation[]),
+    );
+    const themeCuration = pickThemeCuration(visibleCurations);
 
     // Prefer ES clears (computed with the correct `isDeleted/isHidden/isBanned`
     // filters) over the DB column so the detail view matches the list view.
@@ -608,7 +612,7 @@ router.get(
       aliases,
       levelCredits: sortLevelCredits(levelCredits),
       teamObject,
-      curations: sortedCurations.map((c) => serializeCurationJson(c)),
+      curations: visibleCurations.map((c) => serializeCurationJson(c)),
       curation: themeCuration ? serializeCurationJson(themeCuration) : null,
       curationSchedules: mergedSchedules.map((s) => s.toJSON()),
       tags: (tags as Record<string, unknown>[]) || [],

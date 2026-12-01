@@ -8,6 +8,7 @@ const sequelize = getSequelizeForModelGroup('curations');
 class CurationCurationType extends Model {
   declare curationId: number;
   declare typeId: number;
+  declare hiddenOnLevel: boolean;
   declare createdAt: Date;
   declare updatedAt: Date;
 }
@@ -31,6 +32,12 @@ CurationCurationType.init(
         key: 'id',
       },
       onDelete: 'CASCADE',
+    },
+    hiddenOnLevel: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      comment: 'Creator hid this curation type on the public level page',
     },
     createdAt: {
       type: DataTypes.DATE,

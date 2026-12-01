@@ -54,6 +54,7 @@ class Level
   declare curationRerateReason: string;
   declare curationRerateNum: string;
   declare curationFlow: string | null;
+  declare curationBlockedByCreator: boolean;
   declare previousDiffId: number;
   declare isAnnounced: boolean;
   declare isDeleted: boolean;
@@ -211,6 +212,12 @@ Level.init(
       type: DataTypes.STRING(16),
       allowNull: true,
       defaultValue: null,
+    },
+    curationBlockedByCreator: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      comment: 'Creator blocked adding this level to the curation queue',
     },
     previousDiffId: {
       type: DataTypes.INTEGER,
