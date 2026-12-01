@@ -320,6 +320,7 @@ export const levelMapping = {
       },
       toRate: { type: 'boolean' as const },
       toCuration: { type: 'boolean' as const },
+      curationBlockedByCreator: { type: 'boolean' as const },
       curationFlow: { type: 'keyword' as const },
       curationRerateReason: {
         type: 'text' as const,
@@ -1051,11 +1052,13 @@ export const indices = {
  *   1 — 2026-11-13: persist `toCuration` / `curationFlow` / curation rerate
  *       fields on every level document so the curation rating queue can filter
  *       and hydrate from ES.
+ *   2 — 2026-12-01: omit creator-hidden curation types from public level
+ *       documents and persist `curationBlockedByCreator`.
  */
 const levelMappingHashPayload = {
   settings: levelMapping.settings,
   mappings: levelMapping.mappings,
-  indexerVersion: 1,
+  indexerVersion: 2,
 };
 
 /**

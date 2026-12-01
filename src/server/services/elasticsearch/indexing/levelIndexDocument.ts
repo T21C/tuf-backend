@@ -1,15 +1,12 @@
 import Level from '@/models/levels/Level.js';
 import Curation from '@/models/curations/Curation.js';
-import CurationType from '@/models/curations/CurationType.js';
 import { convertToPUA } from '@/misc/utils/data/searchHelpers.js';
 import { getSongDisplayName } from '@/misc/utils/data/levelHelpers.js';
 import { formatCreatorDisplay, sortLevelCredits } from '@/misc/utils/Utility.js';
-import {
-  pickThemeCuration,
-  sortCurationsByTypeOrder,
-} from '@/misc/utils/data/curationOrdering.js';
+import { sortCurationsByTypeOrder } from '@/misc/utils/data/curationOrdering.js';
 import { projectLevelTagsForIndex } from '@/server/services/elasticsearch/indexing/levelTagIndexProjection.js';
 import { curationFieldsForLevelIndex } from '@/misc/utils/data/curationFlow.js';
+import { isCurationTypeHiddenOnLevel } from '@/misc/utils/data/curationVisibility.js';
 
 function arr<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
@@ -25,12 +22,30 @@ function puaOrNull(value: unknown): string | null {
 }
 
 function typeIdsFromCurationTypes(
-  types: CurationType[] | null | undefined
+  types: readonly unknown[] | null | undefined
 ): number[] {
   const ids = (types || [])
-    .map((t) => t.id)
+    .filter((type) => !isCurationTypeHiddenOnLevel(type))
+    .map((type) => (type as {id?: number}).id)
     .filter((id): id is number => id != null);
   return [...new Set(ids)].sort((a, b) => a - b);
+}
+
+function projectIndexedCurations(raw: Curation[]): Array<Record<string, unknown> & {typeIds: number[]}> {
+  const sorted = sortCurationsByTypeOrder(raw);
+  const projected: Array<Record<string, unknown> & {typeIds: number[]}> = [];
+  for (const curation of sorted) {
+    const cPlain = plainRow(curation as unknown as object) as Record<string, unknown> & {
+      types?: unknown;
+    };
+    const types = cPlain.types;
+    const loaded = Array.isArray(types);
+    const typeIds = typeIdsFromCurationTypes(loaded ? types : []);
+    if (loaded && typeIds.length === 0) continue;
+    delete cPlain.types;
+    projected.push({...cPlain, typeIds});
+  }
+  return projected;
 }
 
 /** Plain row for ES: never spread Sequelize models (they carry include/parent cycles). */
@@ -191,37 +206,14 @@ export function buildLevelIndexDocument(level: Level): any {
           })),
         }
       : null,
-    curations: (() => {
-      const raw = arr<Curation>(l.curations);
-      const sorted = sortCurationsByTypeOrder(raw);
-      return sorted.map((c) => {
-        const cPlain = plainRow(c as unknown as object) as Record<string, unknown> & {
-          types?: unknown;
-        };
-        const typeIds = typeIdsFromCurationTypes(((cPlain as any).types || []) as CurationType[]);
-        delete (cPlain as any).types;
-        return {
-          ...cPlain,
-          typeIds,
-        };
-      });
-    })(),
-    curation: (() => {
-      const raw = arr<Curation>(l.curations);
-      const sorted = sortCurationsByTypeOrder(raw);
-      const theme = pickThemeCuration(sorted);
-      if (!theme) return null;
-      const themePlain = plainRow(theme as unknown as object) as Record<string, unknown> & {
-        types?: unknown;
-      };
-      const typeIds = typeIdsFromCurationTypes(((themePlain as any).types || []) as CurationType[]);
-      delete (themePlain as any).types;
+    ...(() => {
+      const indexedCurations = projectIndexedCurations(arr<Curation>(l.curations));
       return {
-        ...themePlain,
-        typeIds,
+        curations: indexedCurations,
+        curation: indexedCurations[0] ?? null,
+        isCurated: indexedCurations.some((curation) => curation.typeIds.length > 0),
       };
     })(),
-    isCurated: arr(l.curations).length > 0,
     tags: projectLevelTagsForIndex(l.tags),
     uniqueClears: intFromLevelData(level, l, 'uniqueClears'),
   };

@@ -4,6 +4,7 @@ import { logger } from '@/server/services/core/LoggerService.js';
 import aliases from './aliases.js';
 import links from './links.js';
 import modification from './modification.js';
+import curationDisplay from './curationDisplay.js';
 import aprilFools from './aprilFools.js';
 import announcements from './announcements.js';
 import search from './search.js';
@@ -59,6 +60,7 @@ router.head(
 router.use('/', aliases);
 router.use('/', links);
 router.use('/', modification);
+router.use('/', curationDisplay);
 router.use('/', aprilFools);
 router.use('/', announcements);
 router.use('/', communityTags);

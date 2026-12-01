@@ -185,7 +185,12 @@ export async function fetchLevelsForBulkIndex(levelIds: number[]): Promise<Level
         'levelId',
         'customColor',
       ],
-      include: [{ model: CurationType, as: 'types', attributes: ['id'] }],
+      include: [{
+        model: CurationType,
+        as: 'types',
+        attributes: ['id'],
+        through: {attributes: ['hiddenOnLevel']},
+      }],
     }),
     Rating.findAll({
       where: { levelId: { [Op.in]: ids }, confirmedAt: { [Op.ne]: null } },

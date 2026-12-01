@@ -96,6 +96,8 @@ export interface ILevel extends IBaseModel {
   curationRerateReason?: string;
   curationRerateNum?: string;
   curationFlow?: string | null;
+  /** Creator blocked adding this level to the curation queue. */
+  curationBlockedByCreator?: boolean;
   previousDiffId?: number;
   isAnnounced: boolean;
   isDeleted: boolean;

@@ -190,7 +190,7 @@ function assertRerateBanClear(user: Viewer, player: Player | null) {
 
 async function loadLevelOrThrow(levelId: number): Promise<Level> {
   const level = await Level.findByPk(levelId, {
-    attributes: ['id', 'song', 'songId', 'suffix', 'artist', 'videoLink', 'dlLink', 'description', 'teamId', 'diffId', 'toRate', 'isDeleted', 'isHidden'],
+    attributes: ['id', 'song', 'songId', 'suffix', 'artist', 'videoLink', 'dlLink', 'description', 'teamId', 'diffId', 'toRate', 'toCuration', 'isDeleted', 'isHidden'],
     include: [{model: Difficulty, as: 'difficulty', attributes: ['id', 'name', 'icon', 'emoji'], required: false}],
   });
   if (!level) throw new LevelRequestError(404, 'missing_level', 'Level not found');

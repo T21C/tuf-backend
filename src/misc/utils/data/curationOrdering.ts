@@ -100,24 +100,27 @@ export function pickThemeCurationPlain(
   return c;
 }
 
+function curationTypeJson(type: CurationType): Record<string, unknown> {
+  const json = type.toJSON() as unknown as Record<string, unknown>;
+  delete json.CurationCurationType;
+  delete json.curationCurationType;
+  delete json.curation_curation_types;
+  return {
+    ...json,
+    abilities: (type.abilities as bigint).toString(),
+  };
+}
+
 /** API/ES JSON: `types` array + legacy `type` theme alias */
 export function serializeCurationJson(curation: Curation): Record<string, unknown> {
   const typesSorted = sortCurationTypesByOrder((curation.types || []) as CurationType[]);
-  const typesJson = typesSorted.map((t) => ({
-    ...t.toJSON(),
-    abilities: (t.abilities as bigint).toString(),
-  }));
+  const typesJson = typesSorted.map((type) => curationTypeJson(type));
   const theme = pickThemeTypeForCuration(curation);
   const plain = curation.toJSON() as unknown as Record<string, unknown>;
   return {
     ...plain,
     types: typesJson,
-    type: theme
-      ? {
-          ...theme.toJSON(),
-          abilities: (theme.abilities as bigint).toString(),
-        }
-      : null,
+    type: theme ? curationTypeJson(theme) : null,
   };
 }
 

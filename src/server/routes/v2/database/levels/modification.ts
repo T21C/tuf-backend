@@ -48,7 +48,9 @@ import {
 } from '@/server/services/ratings/ratingAccuracyService.js';
 import {ensureOpenRating} from '@/server/services/ratings/openRatingService.js';
 import {
+  assertCurationQueueOpen,
   confirmOpenCurationRating,
+  CurationQueueError,
   ensureOpenCurationRating,
   resolveCurationFlowForOpen,
 } from '@/server/services/curations/openCurationRatingService.js';
@@ -326,6 +328,7 @@ export async function handleCurationChanges(
   const body = req.body as Record<string, unknown>;
   const nextToCuration =
     typeof body.toCuration === 'boolean' ? body.toCuration : Boolean(level.toCuration);
+  assertCurationQueueOpen(level, nextToCuration);
   if (nextToCuration) {
     await ensureOpenCurationRating(level.id, transaction);
     const flow = await resolveCurationFlowForOpen({
@@ -1131,6 +1134,9 @@ router.put(
     return;
   } catch (error) {
     await safeTransactionRollback(transaction);
+    if (error instanceof CurationQueueError) {
+      return res.status(error.status).json({error: error.message, code: error.code});
+    }
     logger.error('Error updating level:', error);
     return res.status(500).json({error: 'Failed to update level'});
   }

@@ -1,4 +1,5 @@
 import { sortLevelCredits } from '@/misc/utils/Utility.js';
+import { isCurationBlockedByCreator } from '@/misc/utils/data/curationVisibility.js';
 
 function pruneRatingLevelTags(tagsRaw: unknown): Record<string, unknown>[] {
   if (!Array.isArray(tagsRaw)) return [];
@@ -114,6 +115,9 @@ export function pruneLevelForRatingList(
     workshopLink: level.workshopLink,
     toRate: level.toRate ?? true,
     toCuration: level.toCuration === true,
+    curationBlockedByCreator: isCurationBlockedByCreator(
+      level as {curationBlockedByCreator?: unknown},
+    ),
     curationFlow: level.curationFlow ?? null,
     curationRerateNum: level.curationRerateNum ?? null,
     curationRerateReason: level.curationRerateReason ?? null,
