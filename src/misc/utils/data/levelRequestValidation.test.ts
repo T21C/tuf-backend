@@ -11,6 +11,8 @@ import {
   curationRequestTypeForLevel,
   normalizePositiveIdList,
   openRequestTypesFor,
+  isReportRequestType,
+  REPORT_REASON_MIN_LENGTH,
   tagRequestIssue,
   COMPLETED_LEVEL_REQUEST_STATUSES,
   completedRequestsFilter,
@@ -137,6 +139,8 @@ test('accepted rerate offers rating-page, discord vote, complete, and reject', (
 test('accepted website requests complete or reject without rating-page actions', () => {
   assert.deepEqual(actionsForRequest('info_change', 'accepted'), ['complete', 'reject']);
   assert.deepEqual(actionsForRequest('tag', 'accepted'), ['complete', 'reject']);
+  assert.deepEqual(actionsForRequest('level_report', 'pending'), ['accept', 'reject']);
+  assert.deepEqual(actionsForRequest('pass_report', 'accepted'), ['complete', 'reject']);
   assert.deepEqual(
     actionsForRequest('curation', 'accepted', {discordMessageUrl: 'https://discord.com/x'}),
     ['complete', 'reject', 'delete_discord'],
@@ -313,6 +317,12 @@ test('curation vs curation rerate follows whether the level already has a curati
   assert.deepEqual(openRequestTypesFor('curation'), ['curation', 'curation_rerate']);
   assert.deepEqual(openRequestTypesFor('curation_rerate'), ['curation', 'curation_rerate']);
   assert.deepEqual(openRequestTypesFor('rerate'), ['rerate']);
+  assert.deepEqual(openRequestTypesFor('level_report'), ['level_report']);
+  assert.deepEqual(openRequestTypesFor('pass_report'), ['pass_report']);
+  assert.equal(isReportRequestType('level_report'), true);
+  assert.equal(isReportRequestType('pass_report'), true);
+  assert.equal(isReportRequestType('rerate'), false);
+  assert.equal(REPORT_REASON_MIN_LENGTH, 10);
 });
 
 test('new curation cannot be empty and a rerate cannot match the current types', () => {

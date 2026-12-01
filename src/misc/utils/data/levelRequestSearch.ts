@@ -29,7 +29,13 @@ const TYPE_ALIASES: Record<string, LevelRequestType> = {
   infochange: 'info_change',
   'curation-rerate': 'curation_rerate',
   curationrerate: 'curation_rerate',
+  'level-report': 'level_report',
+  levelreport: 'level_report',
+  'pass-report': 'pass_report',
+  passreport: 'pass_report',
 };
+
+const REPORT_SEARCH_TYPES: LevelRequestType[] = ['level_report', 'pass_report'];
 
 function compactToken(value: string): string {
   return value.toLowerCase().trim().replace(/[\s-]+/g, '_');
@@ -51,6 +57,7 @@ export function matchRequestStatuses(value: string, exact: boolean): LevelReques
 export function matchRequestTypes(value: string, exact: boolean): LevelRequestType[] {
   const needle = compactToken(value);
   if (!needle) return [];
+  if (needle === 'report') return [...REPORT_SEARCH_TYPES];
   const alias = TYPE_ALIASES[needle] || TYPE_ALIASES[needle.replace(/_/g, '')];
   if (exact) {
     if (isLevelRequestType(needle)) return [needle];

@@ -3,6 +3,9 @@ import Level from '@/models/levels/Level.js';
 import Difficulty from '@/models/levels/Difficulty.js';
 import LevelTag from '@/models/levels/LevelTag.js';
 import CurationType from '@/models/curations/CurationType.js';
+import User from '@/models/auth/User.js';
+import Pass from '@/models/passes/Pass.js';
+import Player from '@/models/players/Player.js';
 import {clientUrlEnv} from '@/config/app.config.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import type LevelRequest from '@/models/levels/LevelRequest.js';
@@ -13,6 +16,7 @@ import {
   executeWebhook,
   jumpUrl,
   levelUrl,
+  passUrl,
   logRatingThreadFailure,
 } from '@/server/services/discord/discordWebhook.js';
 import {
@@ -22,10 +26,13 @@ import {
   reopenRatingThread,
 } from '@/server/services/discord/ratingThread.js';
 import {clipDiscordDescription} from '@/misc/utils/textLimits.js';
+import {selectIconSize} from '@/misc/utils/Utility.js';
 import {appendSongSuffix} from '@/misc/utils/data/levelHelpers.js';
+import {getPrimaryVideoLink} from '@/misc/utils/data/videoLinkParts.js';
 import {
   appendRerateScoreTargetLines,
   formatRerateScoreTargetLines,
+  isReportRequestType,
   normalizePositiveIdList,
 } from '@/misc/utils/data/levelRequestValidation.js';
 import {formatDifficultyRangeMarks} from '@/misc/utils/data/ratingThread.js';
@@ -58,7 +65,11 @@ const ECHO_WEBHOOK_ENV: Record<string, string> = {
   rerate: 'RERATE_REQ_ECHO_WEBHOOK',
   info_change: 'INFO_REQ_ECHO_WEBHOOK',
   tag: 'TAG_REQ_ECHO_WEBHOOK',
+  level_report: 'LEVEL_REPORT_WEBHOOK_URL',
+  pass_report: 'PASS_REPORT_WEBHOOK_URL',
 };
+
+const REPORT_EMBED_COLOR = 0xbb2222;
 
 const INFO_KIND_LABELS: Record<string, string> = {
   song: 'Song',
@@ -85,13 +96,77 @@ function songArtistTitle(level: Level): string {
 }
 
 function adminRequestUrl(type: string): string {
-  const hash = type === 'info_change' ? 'info' : type === 'tag' ? 'tag' : 'rerate';
+  const hash = type === 'info_change'
+    ? 'info'
+    : type === 'tag'
+      ? 'tag'
+      : type === 'curation'
+        ? 'curation'
+        : type === 'curation_rerate'
+          ? 'curation-rerate'
+          : type === 'level_report'
+            ? 'level-report'
+            : type === 'pass_report'
+              ? 'pass-report'
+              : 'rerate';
   const base = String(clientUrlEnv || 'http://localhost:5173').replace(/\/$/, '');
   return `${base}/admin/requests#${hash}`;
 }
 
+function profileUrl(playerId: number): string {
+  const base = String(clientUrlEnv || 'http://localhost:5173').replace(/\/$/, '');
+  return `${base}/profile/${playerId}`;
+}
+
+async function reporterAuthor(
+  userId: string,
+): Promise<{name: string; url?: string; icon_url?: string} | undefined> {
+  const user = await User.findByPk(userId, {
+    attributes: ['id', 'username', 'nickname', 'avatarUrl', 'playerId'],
+  });
+  if (!user) return undefined;
+  const author: {name: string; url?: string; icon_url?: string} = {
+    name: (user.nickname?.trim() || user.username?.trim() || 'Unknown').slice(0, 256),
+  };
+  if (typeof user.playerId === 'number' && user.playerId > 0) {
+    author.url = profileUrl(user.playerId);
+  }
+  const avatar = user.avatarUrl?.trim();
+  if (avatar) author.icon_url = avatar;
+  return author;
+}
+
+function reportTitle(level: Level, speed: number | null | undefined): string {
+  const songBase = String(level.song || 'Unknown Song').trim() || 'Unknown Song';
+  const song = appendSongSuffix(songBase, level.suffix) || songBase;
+  const artist = String(level.artist || 'Unknown Artist').trim() || 'Unknown Artist';
+  const speedMark =
+    typeof speed === 'number' && Number.isFinite(speed) && speed !== 1
+      ? ` (${speed}x)`
+      : '';
+  return `${song}${speedMark} - ${artist}`.slice(0, 256);
+}
+
 function requestLinkLine(request: LevelRequest): string {
   return `[Request #${request.id}](${adminRequestUrl(request.type)})`;
+}
+
+function requestItemFooter(request: LevelRequest): {text: string} {
+  if (request.type === 'pass_report') {
+    const passId = Number(request.payload?.passId);
+    if (Number.isInteger(passId) && passId > 0) return {text: `#${passId}`};
+  }
+  return {text: `#${request.levelId}`};
+}
+
+async function difficultyEmbedThumbnail(level: Level): Promise<{url: string} | undefined> {
+  let icon = typeof level.difficulty?.icon === 'string' ? level.difficulty.icon.trim() : '';
+  if (!icon && level.diffId) {
+    const row = await Difficulty.findByPk(level.diffId, {attributes: ['icon']});
+    icon = row?.icon?.trim() || '';
+  }
+  if (!icon) return undefined;
+  return {url: selectIconSize(icon, 'large') || icon};
 }
 
 function joinDescription(parts: Array<string | null | undefined>): string {
@@ -224,6 +299,14 @@ async function echoDescription(request: LevelRequest, level: Level): Promise<str
       ...reason,
     ]);
   }
+  if (isReportRequestType(request.type)) {
+    return joinDescription([
+      link,
+      `Rule: ${String(payload.ruleTitle || payload.ruleSlug || 'Other')}`,
+      request.type === 'pass_report' && payload.passId ? `Pass: #${payload.passId}` : null,
+      ...reason,
+    ]);
+  }
   const targetIds = await excludeAutomaticTagIds(normalizePositiveIdList(payload.targetTagIds));
   const currentIds = await currentAssignableTagIds(level.id);
   const currentSet = new Set(currentIds);
@@ -236,6 +319,56 @@ async function echoDescription(request: LevelRequest, level: Level): Promise<str
     await tagNameLine(currentIds.filter((id) => !targetSet.has(id))),
     ...reason,
   ]);
+}
+
+async function echoReportRequest(request: LevelRequest, level: Level, webhookUrl: string): Promise<void> {
+  const payload = request.payload || {};
+  const passId = Number(payload.passId);
+  const pass = request.type === 'pass_report' && passId > 0
+    ? await Pass.findByPk(passId, {
+      attributes: ['id', 'videoLink', 'speed', 'playerId'],
+      include: [{model: Player, as: 'player', attributes: ['id', 'name'], required: false}],
+    })
+    : null;
+  const [mention, author] = await Promise.all([
+    createdByLine(request.requesterUserId, 'TUF user'),
+    reporterAuthor(request.requesterUserId),
+  ]);
+  const video = getPrimaryVideoLink(
+    request.type === 'pass_report' ? pass?.videoLink : level.videoLink,
+  );
+  const rule = String(payload.ruleTitle || payload.ruleSlug || 'Other').trim() || 'Other';
+  const reason = String(request.reason || '').trim() || '—';
+  const passer = pass?.player?.name?.trim() || '—';
+  const embed: Record<string, unknown> = {
+    title: reportTitle(level, pass?.speed ?? null),
+    color: REPORT_EMBED_COLOR,
+    description: clipDiscordDescription([
+      requestLinkLine(request),
+      `Rule: ${rule}`,
+      request.type === 'pass_report' ? `Passer: ${passer}` : null,
+      '',
+      `Video: ${video || '—'}`,
+      '',
+      'Reason:',
+      reason,
+    ].filter((part): part is string => part != null).join('\n')),
+  };
+  if (author) embed.author = author;
+  embed.footer = requestItemFooter(request);
+  const thumbnail = await difficultyEmbedThumbnail(level);
+  if (thumbnail) embed.thumbnail = thumbnail;
+  if (request.type === 'pass_report' && pass?.id) embed.url = passUrl(pass.id);
+  else embed.url = levelUrl(level.id);
+  await executeWebhook(
+    webhookUrl,
+    {
+      content: mention.content,
+      allowed_mentions: mention.allowed_mentions,
+      embeds: [embed],
+    },
+    {wait: 'true'},
+  );
 }
 
 /** Staff-channel copy of a new rerate, info-change, or tag request. Never stores a Discord URL. */
@@ -252,7 +385,12 @@ export async function echoNewLevelRequest(request: LevelRequest, level: Level): 
     return;
   }
   try {
+    if (isReportRequestType(request.type)) {
+      await echoReportRequest(request, level, webhookUrl);
+      return;
+    }
     const mention = await createdByLine(request.requesterUserId, 'TUF user');
+    const thumbnail = await difficultyEmbedThumbnail(level);
     await executeWebhook(
       webhookUrl,
       {
@@ -263,6 +401,8 @@ export async function echoNewLevelRequest(request: LevelRequest, level: Level): 
             title: songArtistTitle(level),
             url: levelUrl(level.id),
             description: await echoDescription(request, level),
+            footer: requestItemFooter(request),
+            ...(thumbnail ? {thumbnail} : {}),
           },
         ],
       },
@@ -369,6 +509,7 @@ export async function postCurationRequestEmbed(request: LevelRequest, level: Lev
           request.reason || '',
         ].join('\n'),
   );
+  const thumbnail = await difficultyEmbedThumbnail(level);
   const message = await executeWebhook(
     webhookUrl,
     {
@@ -379,6 +520,8 @@ export async function postCurationRequestEmbed(request: LevelRequest, level: Lev
           title: songArtistTitle(level),
           url: levelUrl(level.id),
           description,
+          footer: requestItemFooter(request),
+          ...(thumbnail ? {thumbnail} : {}),
         },
       ],
     },

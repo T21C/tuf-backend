@@ -110,6 +110,8 @@ export const requestUpdatedPayloadSchema = z.object({
   requestedRating: z.string().nullable().optional(),
   previousDifficulty: z.string().nullable().optional(),
   settledDifficulty: z.string().nullable().optional(),
+  reportItem: z.enum(['pass', 'level']).optional(),
+  ruleTitle: z.string().nullable().optional(),
 });
 
 export type RequestUpdatedPayload = z.infer<typeof requestUpdatedPayloadSchema>;
