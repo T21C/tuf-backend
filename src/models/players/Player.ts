@@ -29,6 +29,10 @@ class Player
   declare bannedUntil: Date | null;
   declare rerateRequestBannedUntil: Date | null;
   declare isSubmissionsPaused: boolean;
+  /** Ladder bans already started by reaching the warning cap. */
+  declare passWarningBanCount: number;
+  /** A permanent ban has already been appealed. The next one cannot. */
+  declare passPermanentAppealUsed: boolean;
   declare pfp: string | null;
   /** Placement ids pinned on the profile tournaments section (max 5). */
   declare featuredPlacementIds: number[] | null;
@@ -84,6 +88,16 @@ Player.init(
     },
     isSubmissionsPaused: {
       type: DataTypes.BOOLEAN,
+      defaultValue: false,
+    },
+    passWarningBanCount: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+    },
+    passPermanentAppealUsed: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
       defaultValue: false,
     },
     pfp: {

@@ -38,6 +38,9 @@ export async function runQueuedSubmissionItem(
     const result = await processQueuedSubmission(payload, async stepId => {
       await SubmissionJobService.markStep(payload.kind, payload.itemId, stepId);
     });
+    if (typeof result.reason === 'string' && result.reason.trim()) {
+      await SubmissionJobService.attachDeclineReason({ ...payload, reason: result.reason });
+    }
     await SubmissionJobService.markItemCompleted(payload.kind, payload.itemId, result);
     return 'completed';
   } catch (error) {

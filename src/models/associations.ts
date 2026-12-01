@@ -16,6 +16,7 @@ import { initializeNotificationAssociations } from './notifications/associations
 import { initializeLevelCacheHooks } from './levels/hooks.js';
 import { initializeMiscAssociations } from './misc/associations.js';
 import { initializeKeyboardsAssociations } from './keyboards/index.js';
+import { initializeRulesAssociations } from './rules/associations.js';
 
 export function initializeAssociations() {
   // Initialize all model associations by calling individual association functions
@@ -36,6 +37,7 @@ export function initializeAssociations() {
   initializeOAuthAsAssociations();
   initializeMiscAssociations();
   initializeKeyboardsAssociations();
+  initializeRulesAssociations();
 
   // Initialize cache hooks after associations
   initializeLevelCacheHooks();

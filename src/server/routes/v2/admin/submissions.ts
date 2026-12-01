@@ -56,6 +56,7 @@ import { SubmissionJobService } from '@/server/services/submissions/SubmissionJo
 import type { SubmissionAction, SubmissionKind } from '@/server/services/submissions/submissionJobTypes.js';
 import { LARGE_TEXT_MAX } from '@/misc/utils/textLimits.js';
 import { optionalReasonFromBody } from '@/server/routes/v2/misc/form/shared/sanitize.js';
+import { assertPassRulesApplicable, RuleActionError } from '@/server/services/rules/ruleEnforcementService.js';
 import { youtubeChannelService } from '@/server/services/accounts/YouTubeChannelService.js';
 import {
   searchPendingSubmissionIds,
@@ -243,6 +244,8 @@ async function enqueueSubmissionItems(
     labelsByItemId: Map<number, string>;
     levelIdsByItemId?: Map<number, number>;
     reason?: string | null;
+    ruleIds?: number[];
+    playerId?: number | null;
   },
 ): Promise<Response> {
   try {
@@ -254,6 +257,8 @@ async function enqueueSubmissionItems(
       levelIdsByItemId: options.levelIdsByItemId,
       origin: options.origin,
       reason: options.reason,
+      ruleIds: options.ruleIds,
+      playerId: options.playerId,
       user: submissionQueueActor(req),
     });
     const alreadyInFlight = result.alreadyInFlightIds.length > 0;
@@ -1127,10 +1132,15 @@ router.put(
     security: ['bearerAuth'],
     params: { id: stringIdParamSpec },
     requestBody: {
-      description: 'Optional reason shown to the submitter.',
+      description: 'Optional note, rule ids, and the player those rules apply to.',
       schema: {
         type: 'object',
-        properties: { reason: { type: 'string', maxLength: LARGE_TEXT_MAX } },
+        properties: {
+          reason: { type: 'string', maxLength: LARGE_TEXT_MAX },
+          note: { type: 'string', maxLength: LARGE_TEXT_MAX },
+          ruleIds: { type: 'array', items: { type: 'integer' } },
+          playerId: { type: 'integer' },
+        },
       },
     },
     responses: { 202: { description: 'Queued' }, 409: { description: 'Submission is locked' }, ...standardErrorResponses500 },
@@ -1146,6 +1156,25 @@ router.put(
     if (!found.ok) return found.response;
     const locked = rejectIfSubmissionLocked(found.row, res);
     if (locked) return locked;
+    const ruleIds: number[] = [];
+    if (Array.isArray(req.body?.ruleIds)) {
+      for (const item of req.body.ruleIds) {
+        const parsed = Number(item);
+        if (Number.isInteger(parsed) && parsed > 0 && !ruleIds.includes(parsed)) ruleIds.push(parsed);
+        if (ruleIds.length >= 30) break;
+      }
+    }
+    const bodyPlayer = Number(req.body?.playerId);
+    const playerId = Number.isInteger(bodyPlayer) && bodyPlayer > 0
+      ? bodyPlayer
+      : found.row.assignedPlayerId ?? null;
+    const note = optionalReasonFromBody(req.body?.note ? { reason: req.body.note } : req.body);
+    try {
+      if (ruleIds.length) await assertPassRulesApplicable(ruleIds, playerId);
+    } catch (error) {
+      if (error instanceof RuleActionError) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
     return enqueueSubmissionItems(req, res, {
       kind: 'pass',
       action: 'decline',
@@ -1154,7 +1183,9 @@ router.put(
       levelIdsByItemId: found.row.levelId
         ? new Map([[id, found.row.levelId]])
         : undefined,
-      reason: optionalReasonFromBody(req.body),
+      reason: note,
+      ruleIds,
+      playerId,
     });
   },
 );

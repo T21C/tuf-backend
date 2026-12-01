@@ -9,6 +9,7 @@ import externalRouter from './external.js';
 import jobsRoutes from './jobs.js';
 import usefulLinksRoutes from './usefulLinks.js';
 import modsRoutes from './mods.js';
+import rulesRoutes from './rules.js';
 
 const router: Router = Router();
 
@@ -38,5 +39,6 @@ router.use('/jobs', jobsRoutes);
 
 router.use('/useful-links', usefulLinksRoutes);
 router.use('/mods', modsRoutes);
+router.use('/rules', rulesRoutes);
 
 export default router;

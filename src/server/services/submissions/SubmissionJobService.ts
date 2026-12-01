@@ -215,6 +215,8 @@ export const SubmissionJobService = {
     levelIdsByItemId?: Map<number, number>;
     origin?: SubmissionRequestOrigin;
     reason?: string | null;
+    ruleIds?: number[];
+    playerId?: number | null;
     user: { id: string; username?: string | null; nickname?: string | null };
   }): Promise<{
     requestId: string;
@@ -288,6 +290,9 @@ export const SubmissionJobService = {
         actorId: user.id,
         ...(action === 'decline' && options.reason
           ? { reason: options.reason }
+          : {}),
+        ...(action === 'decline' && options.ruleIds?.length
+          ? { ruleIds: options.ruleIds, playerId: options.playerId ?? null }
           : {}),
       });
     }

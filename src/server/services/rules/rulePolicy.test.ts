@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  composeActionReason,
+  countActivePoints,
+  decideThreshold,
+  incidentReasonLine,
+  ladderStep,
+  pickLocale,
+  resolvePunishment,
+  warningWindow,
+} from './rulePolicy.js';
+
+const ladder = [1, 3, 6, 12, null];
+
+test('punishment inherits from the group and a rule can override it', () => {
+  assert.deepEqual(
+    resolvePunishment({punishmentKind: 'warnings', warningPoints: 1}, {punishmentKind: null, warningPoints: null}),
+    {kind: 'warnings', warningPoints: 1},
+  );
+  assert.deepEqual(
+    resolvePunishment(
+      {punishmentKind: 'warnings', warningPoints: 1},
+      {punishmentKind: 'permanent', warningPoints: 9},
+    ),
+    {kind: 'permanent', warningPoints: 0},
+  );
+  assert.deepEqual(
+    resolvePunishment(
+      {punishmentKind: 'warnings', warningPoints: 1},
+      {punishmentKind: 'warnings', warningPoints: 4},
+    ),
+    {kind: 'warnings', warningPoints: 4},
+  );
+});
+
+test('warning points stay pending until grace ends, then last for the ttl', () => {
+  const now = new Date('2026-01-01T00:00:00.000Z');
+  const window = warningWindow(now, 24, 2);
+  assert.equal(window.activatesAt.toISOString(), '2026-01-02T00:00:00.000Z');
+  assert.equal(window.expiresAt.toISOString(), '2026-03-02T00:00:00.000Z');
+});
+
+test('stacked points ban once and a timed ban queues the next step', () => {
+  assert.deepEqual(countActivePoints([
+    {status: 'pending', pointsApplied: 4},
+    {status: 'active', pointsApplied: 2},
+    {status: 'active', pointsApplied: 3},
+  ]), 5);
+  assert.deepEqual(decideThreshold({
+    activePoints: 4,
+    cap: 5,
+    banCount: 0,
+    ladder,
+    banState: 'none',
+    hasQueuedSanction: false,
+  }), {type: 'clear'});
+  assert.deepEqual(decideThreshold({
+    activePoints: 6,
+    cap: 5,
+    banCount: 0,
+    ladder,
+    banState: 'none',
+    hasQueuedSanction: false,
+  }), {type: 'start', step: 0, months: 1});
+  assert.deepEqual(decideThreshold({
+    activePoints: 5,
+    cap: 5,
+    banCount: 1,
+    ladder,
+    banState: 'timed',
+    hasQueuedSanction: false,
+  }), {type: 'queue', step: 1, months: 3});
+  assert.equal(decideThreshold({
+    activePoints: 9,
+    cap: 5,
+    banCount: 1,
+    ladder,
+    banState: 'timed',
+    hasQueuedSanction: true,
+  }).type, 'hold');
+  assert.equal(decideThreshold({
+    activePoints: 5,
+    cap: 5,
+    banCount: 0,
+    ladder,
+    banState: 'permanent',
+    hasQueuedSanction: false,
+  }).type, 'hold');
+});
+
+test('the ladder ends in a permanent ban', () => {
+  assert.deepEqual(ladderStep(0, ladder), {step: 0, months: 1});
+  assert.deepEqual(ladderStep(3, ladder), {step: 3, months: 12});
+  assert.deepEqual(ladderStep(4, ladder), {step: 4, months: null});
+  assert.deepEqual(ladderStep(9, ladder), {step: 4, months: null});
+});
+
+test('decline text names each rule and keeps a staff note', () => {
+  assert.equal(incidentReasonLine('Pausing', 'warnings', 1), 'Pausing (+1 warning, starts after the grace period)');
+  assert.equal(incidentReasonLine('Macro', 'permanent', 0), 'Macro (permanent ban)');
+  assert.equal(
+    composeActionReason(['Non-Strict Clear (+1 warning, starts after the grace period)'], 'Fix the video'),
+    'Non-Strict Clear (+1 warning, starts after the grace period)\n\nFix the video',
+  );
+});
+
+test('missing translations fall back to English', () => {
+  const rows = [
+    {languageCode: 'en', title: 'English'},
+    {languageCode: 'jp', title: 'Japanese'},
+  ];
+  assert.equal(pickLocale(rows, 'jp')?.title, 'Japanese');
+  assert.equal(pickLocale(rows, 'kr')?.title, 'English');
+  assert.equal(pickLocale(rows, 'us')?.title, 'English');
+});

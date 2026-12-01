@@ -1,0 +1,690 @@
+import {Op, Transaction} from 'sequelize';
+import sequelize from '@/config/db.js';
+import Player from '@/models/players/Player.js';
+import Level from '@/models/levels/Level.js';
+import Difficulty from '@/models/levels/Difficulty.js';
+import Rule from '@/models/rules/Rule.js';
+import RuleGroup from '@/models/rules/RuleGroup.js';
+import RuleGroupLocale from '@/models/rules/RuleGroupLocale.js';
+import RuleLocale from '@/models/rules/RuleLocale.js';
+import RuleAction from '@/models/rules/RuleAction.js';
+import RuleIncident from '@/models/rules/RuleIncident.js';
+import PlayerSanction from '@/models/rules/PlayerSanction.js';
+import LevelRuleAssignment from '@/models/rules/LevelRuleAssignment.js';
+import {logger} from '@/server/services/core/LoggerService.js';
+import {
+  finalizePlayerBanSideEffects,
+  setPlayerBanStatus,
+} from '@/server/services/accounts/PlayerBanService.js';
+import {safeTransactionRollback} from '@/misc/utils/Utility.js';
+import {loadPassPolicy} from '@/server/services/rules/ruleCatalogService.js';
+import {
+  addMonths,
+  banStateOf,
+  composeActionReason,
+  countActivePoints,
+  decideThreshold,
+  incidentReasonLine,
+  pickLocale,
+  punishmentNeedsPlayer,
+  resolvePunishment,
+  warningWindow,
+  type ResolvedPunishment,
+} from '@/server/services/rules/rulePolicy.js';
+
+export class RuleActionError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'RuleActionError';
+    this.status = status;
+  }
+}
+
+type LoadedRule = {
+  id: number;
+  slug: string;
+  title: string;
+  body: string;
+  groupSlug: string;
+  groupTitle: string;
+  punishment: ResolvedPunishment;
+};
+
+type RuleWithText = Rule & {
+  group?: RuleGroup & {locales?: RuleGroupLocale[]};
+  locales?: RuleLocale[];
+};
+
+function localePair(locales: Array<{languageCode: string; title: string; body?: string | null}> | undefined, fallback: string) {
+  const locale = pickLocale(locales ?? [], 'en');
+  return {
+    title: locale?.title || fallback,
+    body: 'body' in (locale ?? {}) ? (locale as {body?: string | null})?.body || '' : '',
+  };
+}
+
+async function loadPassOffenseRules(ruleIds: number[]): Promise<LoadedRule[]> {
+  const unique = [...new Set(ruleIds)];
+  if (!unique.length) return [];
+  const rows = await Rule.findAll({
+    where: {id: {[Op.in]: unique}},
+    include: [
+      {model: RuleGroup, as: 'group', include: [{model: RuleGroupLocale, as: 'locales'}]},
+      {model: RuleLocale, as: 'locales'},
+    ],
+  }) as RuleWithText[];
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return unique.map((id) => {
+    const row = byId.get(id);
+    const group = row?.group;
+    if (!row || !group || !row.enabled || !group.enabled || group.scope !== 'pass' || group.role !== 'offense') {
+      throw new RuleActionError(400, 'One or more rules cannot be applied to a clear');
+    }
+    const text = localePair(row.locales, row.slug);
+    const groupText = localePair(group.locales, group.slug);
+    return {
+      id: row.id,
+      slug: row.slug,
+      title: text.title,
+      body: text.body,
+      groupSlug: group.slug,
+      groupTitle: groupText.title,
+      punishment: resolvePunishment(group, row),
+    };
+  });
+}
+
+export async function assertPassRulesApplicable(ruleIds: number[], playerId: number | null): Promise<void> {
+  const rules = await loadPassOffenseRules(ruleIds);
+  if (rules.some((rule) => punishmentNeedsPlayer(rule.punishment.kind)) && !playerId) {
+    throw new RuleActionError(400, 'Assign a player before applying a warning or ban');
+  }
+  if (playerId) {
+    const player = await Player.findByPk(playerId, {attributes: ['id']});
+    if (!player) throw new RuleActionError(404, 'Player not found');
+  }
+}
+
+async function banUntil(now: Date, months: number | null, from = now): Promise<Date | null> {
+  if (months == null) return null;
+  return addMonths(from, months);
+}
+
+export async function applyPassRules(input: {
+  ruleIds: number[];
+  playerId: number | null;
+  actorId: string | null;
+  submissionId?: number | null;
+  passId?: number | null;
+  note?: string | null;
+  transaction?: Transaction;
+}): Promise<{reasonText: string; banPlayer: Player | null}> {
+  const external = input.transaction;
+  const transaction = external ?? await sequelize.transaction();
+  let banPlayer: Player | null = null;
+  try {
+    const rules = await loadPassOffenseRules(input.ruleIds);
+    if (!rules.length) throw new RuleActionError(400, 'Choose at least one rule');
+    const needsPlayer = rules.some((rule) => punishmentNeedsPlayer(rule.punishment.kind));
+    if (needsPlayer && !input.playerId) {
+      throw new RuleActionError(400, 'Assign a player before applying a warning or ban');
+    }
+    const player = input.playerId
+      ? await Player.findByPk(input.playerId, {transaction, lock: transaction.LOCK.UPDATE})
+      : null;
+    if (input.playerId && !player) throw new RuleActionError(404, 'Player not found');
+
+    const policy = await loadPassPolicy();
+    const now = new Date();
+    const hasPermanent = rules.some((rule) => rule.punishment.kind === 'permanent');
+    const action = await RuleAction.create({
+      scope: 'pass',
+      playerId: player?.id ?? null,
+      submissionId: input.submissionId ?? null,
+      passId: input.passId ?? null,
+      actorUserId: input.actorId,
+      note: input.note?.trim() || null,
+    }, {transaction});
+
+    let pendingPoints = 0;
+    for (const rule of rules) {
+      const kind = rule.punishment.kind;
+      const counts = kind === 'warnings' && !hasPermanent;
+      const window = counts ? warningWindow(now, policy.graceHours, policy.warningTtlMonths) : null;
+      if (counts) pendingPoints += rule.punishment.warningPoints;
+      await RuleIncident.create({
+        actionId: action.id,
+        playerId: player?.id ?? null,
+        ruleId: rule.id,
+        submissionId: input.submissionId ?? null,
+        passId: input.passId ?? null,
+        actorUserId: input.actorId,
+        pointsApplied: counts ? rule.punishment.warningPoints : 0,
+        status: counts ? 'pending' : kind === 'decline_only' ? 'recorded' : 'spent',
+        activatesAt: window?.activatesAt ?? null,
+        expiresAt: window?.expiresAt ?? null,
+        snapshot: {
+          slug: rule.slug,
+          title: rule.title,
+          body: rule.body,
+          groupSlug: rule.groupSlug,
+          groupTitle: rule.groupTitle,
+          punishmentKind: kind,
+          warningPoints: rule.punishment.warningPoints,
+          policy,
+        },
+      }, {transaction});
+    }
+
+    if (hasPermanent && player) {
+      banPlayer = await applyImmediateBan(player, action.id, input.actorId, now, transaction);
+    }
+
+    const activePoints = player
+      ? countActivePoints(await RuleIncident.findAll({
+        where: {playerId: player.id, status: 'active'},
+        attributes: ['status', 'pointsApplied'],
+        transaction,
+      }))
+      : 0;
+    const lines = rules.map((rule) => {
+      if (hasPermanent && rule.punishment.kind === 'warnings') {
+        return `${rule.title} (included with the permanent ban)`;
+      }
+      return incidentReasonLine(rule.title, rule.punishment.kind, rule.punishment.warningPoints);
+    });
+    if (pendingPoints > 0) {
+      lines.push('', `These warnings start counting after the grace period. Active warnings: ${activePoints}/${policy.warningCap}.`);
+    }
+    if (hasPermanent) lines.push('', 'This resulted in a permanent ban.');
+    const reasonText = composeActionReason(lines, input.note);
+
+    if (!external) {
+      await transaction.commit();
+      if (banPlayer) await finalizePlayerBanSideEffects(banPlayer).catch((error) => {
+        logger.warn('Failed to refresh leaderboards after a rule ban', error);
+      });
+    }
+    return {reasonText, banPlayer: external ? banPlayer : null};
+  } catch (error) {
+    if (!external) await safeTransactionRollback(transaction);
+    throw error;
+  }
+}
+
+async function applyImmediateBan(
+  player: Player,
+  actionId: number,
+  actorId: string | null,
+  now: Date,
+  transaction: Transaction,
+): Promise<Player> {
+  await PlayerSanction.update(
+    {closedAt: now, closeReason: 'superseded'},
+    {where: {playerId: player.id, closedAt: null}, transaction},
+  );
+  await RuleIncident.update(
+    {status: 'spent'},
+    {where: {playerId: player.id, status: {[Op.in]: ['pending', 'active']}}, transaction},
+  );
+  const sanction = await PlayerSanction.create({
+    playerId: player.id,
+    kind: 'permanent',
+    startsAt: now,
+    endsAt: null,
+    sourceActionId: actionId,
+    appealEligible: !player.passPermanentAppealUsed,
+    createdBy: actorId,
+  }, {transaction});
+  await RuleIncident.update(
+    {sanctionId: sanction.id},
+    {where: {actionId, playerId: player.id, status: 'spent'}, transaction},
+  );
+  return setPlayerBanStatus(
+    player.id,
+    {isBanned: true, bannedUntil: null},
+    transaction,
+    {recordManualSanction: false, actorId},
+  );
+}
+
+async function openQueuedSanction(playerId: number, transaction: Transaction) {
+  return PlayerSanction.findOne({
+    where: {playerId, kind: 'queued', closedAt: null},
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+}
+
+export async function evaluatePlayerWarnings(playerId: number, now = new Date()): Promise<Player | null> {
+  const transaction = await sequelize.transaction();
+  let banPlayer: Player | null = null;
+  try {
+    const player = await Player.findByPk(playerId, {transaction, lock: transaction.LOCK.UPDATE});
+    if (!player) {
+      await transaction.commit();
+      return null;
+    }
+    const incidents = await RuleIncident.findAll({
+      where: {playerId, status: 'active'},
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    const policy = await loadPassPolicy();
+    const queued = await openQueuedSanction(playerId, transaction);
+    const decision = decideThreshold({
+      activePoints: countActivePoints(incidents),
+      cap: policy.warningCap,
+      banCount: player.passWarningBanCount ?? 0,
+      ladder: policy.banLadderMonths,
+      banState: banStateOf(player, now),
+      hasQueuedSanction: Boolean(queued),
+    });
+    if (decision.type === 'start' || decision.type === 'queue') {
+      const from = decision.type === 'queue' && player.bannedUntil
+        ? new Date(player.bannedUntil)
+        : now;
+      const endsAt = await banUntil(now, decision.months, from);
+      const sanction = await PlayerSanction.create({
+        playerId,
+        kind: decision.type === 'queue' ? 'queued' : 'ladder',
+        startsAt: from,
+        endsAt,
+        ladderStep: decision.step,
+        appealEligible: decision.months == null && !player.passPermanentAppealUsed,
+        createdBy: null,
+      }, {transaction});
+      await RuleIncident.update(
+        {status: 'spent', sanctionId: sanction.id},
+        {where: {id: {[Op.in]: incidents.map((row) => row.id)}}, transaction},
+      );
+      await player.update({
+        passWarningBanCount: (player.passWarningBanCount ?? 0) + 1,
+      }, {transaction});
+      if (decision.type === 'start') {
+        banPlayer = await setPlayerBanStatus(
+          playerId,
+          {isBanned: true, bannedUntil: endsAt},
+          transaction,
+          {recordManualSanction: false},
+        );
+      }
+    }
+    await transaction.commit();
+    if (banPlayer) {
+      await finalizePlayerBanSideEffects(banPlayer).catch((error) => {
+        logger.warn('Failed to refresh leaderboards after a warning ban', error);
+      });
+    }
+    return banPlayer;
+  } catch (error) {
+    await safeTransactionRollback(transaction);
+    throw error;
+  }
+}
+
+export async function promoteDueRuleIncidents(now = new Date()): Promise<number> {
+  const [expired, due] = await Promise.all([
+    RuleIncident.findAll({
+      where: {status: 'active', expiresAt: {[Op.lte]: now}},
+      attributes: ['id', 'playerId'],
+    }),
+    RuleIncident.findAll({
+      where: {status: 'pending', activatesAt: {[Op.lte]: now}},
+      attributes: ['id', 'playerId'],
+    }),
+  ]);
+  if (expired.length) {
+    await RuleIncident.update(
+      {status: 'expired'},
+      {where: {id: {[Op.in]: expired.map((row) => row.id)}, status: 'active'}},
+    );
+  }
+  if (due.length) {
+    await RuleIncident.update(
+      {status: 'active'},
+      {where: {id: {[Op.in]: due.map((row) => row.id)}, status: 'pending'}},
+    );
+  }
+  const playerIds = new Set<number>();
+  for (const row of [...expired, ...due]) {
+    if (row.playerId) playerIds.add(row.playerId);
+  }
+  for (const playerId of playerIds) {
+    await evaluatePlayerWarnings(playerId, now);
+  }
+  return playerIds.size;
+}
+
+export async function releaseExpiredPlayerBan(playerId: number, now = new Date()): Promise<void> {
+  const transaction = await sequelize.transaction();
+  let banPlayer: Player | null = null;
+  try {
+    const player = await Player.findByPk(playerId, {transaction, lock: transaction.LOCK.UPDATE});
+    if (!player?.isBanned || !player.bannedUntil || new Date(player.bannedUntil).getTime() > now.getTime()) {
+      await transaction.commit();
+      return;
+    }
+    const queued = await openQueuedSanction(playerId, transaction);
+    if (queued) {
+      await queued.update({kind: 'ladder'}, {transaction});
+      await PlayerSanction.update(
+        {closedAt: now, closeReason: 'expired'},
+        {
+          where: {
+            playerId,
+            closedAt: null,
+            id: {[Op.ne]: queued.id},
+            kind: {[Op.in]: ['ladder', 'manual']},
+          },
+          transaction,
+        },
+      );
+      banPlayer = await setPlayerBanStatus(
+        playerId,
+        {isBanned: true, bannedUntil: queued.endsAt},
+        transaction,
+        {recordManualSanction: false, sanctionCloseReason: 'expired'},
+      );
+    } else {
+      banPlayer = await setPlayerBanStatus(
+        playerId,
+        {isBanned: false},
+        transaction,
+        {recordManualSanction: false, sanctionCloseReason: 'expired'},
+      );
+    }
+    await transaction.commit();
+    if (banPlayer) {
+      await finalizePlayerBanSideEffects(banPlayer).catch((error) => {
+        logger.warn('Failed to refresh leaderboards after a ban expiry', error);
+      });
+    }
+  } catch (error) {
+    await safeTransactionRollback(transaction);
+    throw error;
+  }
+  if (banPlayer?.isBanned) await evaluatePlayerWarnings(playerId, now);
+}
+
+export async function appealPermanentBan(playerId: number, actorId: string | null): Promise<Player> {
+  const transaction = await sequelize.transaction();
+  try {
+    const player = await Player.findByPk(playerId, {transaction, lock: transaction.LOCK.UPDATE});
+    if (!player) throw new RuleActionError(404, 'Player not found');
+    if (player.passPermanentAppealUsed) {
+      throw new RuleActionError(403, 'This permanent ban cannot be appealed');
+    }
+    if (banStateOf(player) !== 'permanent') {
+      throw new RuleActionError(400, 'Only a permanent ban can be appealed');
+    }
+    const sanction = await PlayerSanction.findOne({
+      where: {
+        playerId,
+        closedAt: null,
+        appealEligible: true,
+        [Op.or]: [{kind: 'permanent'}, {kind: 'ladder', endsAt: null}],
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!sanction) throw new RuleActionError(400, 'This ban has no appeal');
+    const now = new Date();
+    await sanction.update({closedAt: now, closeReason: 'appeal'}, {transaction});
+    await RuleIncident.update(
+      {status: 'spent'},
+      {where: {playerId, status: {[Op.in]: ['pending', 'active']}}, transaction},
+    );
+    await player.update({
+      passWarningBanCount: 0,
+      passPermanentAppealUsed: true,
+    }, {transaction});
+    const updated = await setPlayerBanStatus(
+      playerId,
+      {isBanned: false},
+      transaction,
+      {recordManualSanction: false, sanctionCloseReason: 'appeal', actorId},
+    );
+    await transaction.commit();
+    await finalizePlayerBanSideEffects(updated).catch((error) => {
+      logger.warn('Failed to refresh leaderboards after a ban appeal', error);
+    });
+    return updated;
+  } catch (error) {
+    await safeTransactionRollback(transaction);
+    throw error;
+  }
+}
+
+export async function withdrawRuleIncident(
+  incidentId: number,
+  actorId: string | null,
+  reason: string | null,
+  allowActive: boolean,
+): Promise<RuleIncident> {
+  const incident = await RuleIncident.findByPk(incidentId);
+  if (!incident) throw new RuleActionError(404, 'Warning not found');
+  if (incident.status === 'active' && !allowActive) {
+    throw new RuleActionError(403, 'Only a super admin can withdraw a warning that has started counting');
+  }
+  const allowed = incident.status === 'pending' || (allowActive && incident.status === 'active');
+  if (!allowed) throw new RuleActionError(400, 'This warning can no longer be withdrawn');
+  await incident.update({
+    status: 'withdrawn',
+    withdrawnAt: new Date(),
+    withdrawnBy: actorId,
+    withdrawReason: reason?.trim() || null,
+    pointsApplied: 0,
+  });
+  return incident;
+}
+
+function incidentJson(row: RuleIncident, language: string | null) {
+  const snapshot = (row.snapshot ?? {}) as {title?: string; punishmentKind?: string};
+  const locales = (row.rule as RuleWithText | undefined)?.locales;
+  const title = pickLocale(locales ?? [], language)?.title || snapshot.title || 'Rule';
+  return {
+    id: row.id,
+    actionId: row.actionId,
+    ruleId: row.ruleId,
+    title,
+    status: row.status,
+    pointsApplied: row.pointsApplied,
+    punishmentKind: snapshot.punishmentKind ?? null,
+    activatesAt: row.activatesAt,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    withdrawnAt: row.withdrawnAt,
+    withdrawReason: row.withdrawReason,
+    submissionId: row.submissionId,
+    passId: row.passId,
+    actorUserId: row.actorUserId,
+  };
+}
+
+export type PlayerRuleHistory = {
+  playerId: number;
+  activePoints: number;
+  pendingPoints: number;
+  warningCap: number;
+  warningBanCount: number;
+  appealUsed: boolean;
+  isBanned: boolean;
+  bannedUntil: Date | null;
+  banLadderMonths: Array<number | null>;
+  incidents: Array<{
+    id: number;
+    actionId: number;
+    ruleId: number;
+    title: string;
+    status: string;
+    pointsApplied: number;
+    punishmentKind: string | null;
+    activatesAt: Date | null;
+    expiresAt: Date | null;
+    createdAt: Date;
+    withdrawnAt: Date | null;
+    withdrawReason: string | null;
+    submissionId: number | null;
+    passId: number | null;
+    actorUserId: string | null;
+  }>;
+  sanctions: Array<{
+    id: number;
+    kind: string;
+    startsAt: Date;
+    endsAt: Date | null;
+    ladderStep: number | null;
+    appealEligible: boolean;
+    closedAt: Date | null;
+    closeReason: string | null;
+  }>;
+};
+
+export async function getPlayerRuleHistory(playerId: number, language: string | null): Promise<PlayerRuleHistory> {
+  const player = await Player.findByPk(playerId, {
+    attributes: ['id', 'isBanned', 'bannedUntil', 'passWarningBanCount', 'passPermanentAppealUsed'],
+  });
+  if (!player) throw new RuleActionError(404, 'Player not found');
+  const policy = await loadPassPolicy();
+  const [incidents, sanctions] = await Promise.all([
+    RuleIncident.findAll({
+      where: {playerId},
+      include: [{model: Rule, as: 'rule', include: [{model: RuleLocale, as: 'locales'}]}],
+      order: [['createdAt', 'DESC']],
+      limit: 100,
+    }),
+    PlayerSanction.findAll({
+      where: {playerId},
+      order: [['createdAt', 'DESC']],
+      limit: 20,
+    }),
+  ]);
+  const activePoints = countActivePoints(incidents);
+  const pendingPoints = incidents.reduce((sum, row) => (
+    row.status === 'pending' ? sum + row.pointsApplied : sum
+  ), 0);
+  return {
+    playerId,
+    activePoints,
+    pendingPoints,
+    warningCap: policy.warningCap,
+    warningBanCount: player.passWarningBanCount ?? 0,
+    appealUsed: Boolean(player.passPermanentAppealUsed),
+    isBanned: player.isBanned,
+    bannedUntil: player.bannedUntil,
+    banLadderMonths: policy.banLadderMonths,
+    incidents: incidents.map((row) => incidentJson(row, language)),
+    sanctions: sanctions.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      startsAt: row.startsAt,
+      endsAt: row.endsAt,
+      ladderStep: row.ladderStep,
+      appealEligible: row.appealEligible,
+      closedAt: row.closedAt,
+      closeReason: row.closeReason,
+    })),
+  };
+}
+
+export type LevelCensorReasonList = {
+  censored: boolean;
+  reasons: Array<{id: number; ruleId: number; title: string; body: string}>;
+};
+
+export async function listLevelCensorReasons(
+  levelId: number,
+  language: string | null,
+  staff = false,
+): Promise<LevelCensorReasonList> {
+  const level = await Level.findByPk(levelId, {
+    attributes: ['id', 'diffId'],
+    include: [{model: Difficulty, as: 'difficulty', attributes: ['id', 'name'], required: false}],
+  });
+  if (!level) throw new RuleActionError(404, 'Level not found');
+  const censored = /^censored$/i.test(level.difficulty?.name ?? '');
+  if (!staff && !censored) return {censored: false, reasons: []};
+  const rows = await LevelRuleAssignment.findAll({
+    where: {levelId, removedAt: null},
+    include: [{
+      model: Rule,
+      as: 'rule',
+      include: [
+        {model: RuleLocale, as: 'locales'},
+        {model: RuleGroup, as: 'group'},
+      ],
+    }],
+  }) as Array<LevelRuleAssignment & {rule?: RuleWithText}>;
+  return {
+    censored,
+    reasons: rows
+      .filter((row) => row.rule?.group?.scope === 'level')
+      .map((row) => {
+        const locale = pickLocale(row.rule?.locales ?? [], language);
+        const snapshot = (row.snapshot ?? {}) as {title?: string; body?: string};
+        return {
+          id: row.id,
+          ruleId: row.ruleId,
+          title: locale?.title || snapshot.title || row.rule?.slug || 'Reason',
+          body: locale?.body || snapshot.body || '',
+        };
+      }),
+  };
+}
+
+export async function setLevelCensorReasons(
+  levelId: number,
+  ruleIds: number[],
+  actorId: string | null,
+): Promise<LevelCensorReasonList> {
+  const level = await Level.findByPk(levelId, {attributes: ['id']});
+  if (!level) throw new RuleActionError(404, 'Level not found');
+  const unique = [...new Set(ruleIds)];
+  const rules = unique.length
+    ? await Rule.findAll({
+      where: {id: {[Op.in]: unique}},
+      include: [
+        {model: RuleGroup, as: 'group'},
+        {model: RuleLocale, as: 'locales'},
+      ],
+    }) as RuleWithText[]
+    : [];
+  if (rules.length !== unique.length) throw new RuleActionError(400, 'Unknown censor reason');
+  for (const rule of rules) {
+    if (!rule.enabled || rule.group?.scope !== 'level' || !rule.group.enabled) {
+      throw new RuleActionError(400, 'One or more censor reasons are unavailable');
+    }
+  }
+  const existing = await LevelRuleAssignment.findAll({where: {levelId}});
+  const wanted = new Set(unique);
+  const now = new Date();
+  for (const row of existing) {
+    if (!wanted.has(row.ruleId) && !row.removedAt) {
+      await row.update({removedAt: now, removedBy: actorId});
+    }
+  }
+  for (const rule of rules) {
+    const text = localePair(rule.locales, rule.slug);
+    const current = existing.find((row) => row.ruleId === rule.id);
+    const snapshot = {title: text.title, body: text.body, slug: rule.slug};
+    if (current) {
+      await current.update({
+        removedAt: null,
+        removedBy: null,
+        actorUserId: actorId,
+        snapshot,
+      });
+    } else {
+      await LevelRuleAssignment.create({
+        levelId,
+        ruleId: rule.id,
+        actorUserId: actorId,
+        snapshot,
+      });
+    }
+  }
+  return listLevelCensorReasons(levelId, 'en', true);
+}

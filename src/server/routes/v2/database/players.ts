@@ -919,9 +919,11 @@ router.patch(
         player = await setPlayerBanStatus(playerId, {
           isBanned: true,
           bannedUntil: resolveBannedUntil({duration: req.body.duration, unit: req.body.unit}),
-        });
+        }, undefined, {actorId: req.user?.id ?? null});
       } else {
-        player = await setPlayerBanStatus(playerId, {isBanned: false});
+        player = await setPlayerBanStatus(playerId, {isBanned: false}, undefined, {
+          actorId: req.user?.id ?? null,
+        });
       }
 
       return res.json({

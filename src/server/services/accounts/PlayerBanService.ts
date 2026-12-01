@@ -9,6 +9,7 @@ import {logger} from '@/server/services/core/LoggerService.js';
 import Pass from '@/models/passes/Pass.js';
 import Player from '@/models/players/Player.js';
 import User from '@/models/auth/User.js';
+import PlayerSanction from '@/models/rules/PlayerSanction.js';
 import {PlayerBanError} from '@/server/services/accounts/playerBanUtils.js';
 
 export {
@@ -102,6 +103,23 @@ export type SetPlayerBanStatusInput =
   | {isBanned: false}
   | {isBanned: true; bannedUntil: Date | null};
 
+export type SanctionCloseReason = 'expired' | 'manual' | 'appeal' | 'superseded';
+
+export type SetPlayerBanOptions = {
+  transaction?: Transaction;
+  sanctionCloseReason?: SanctionCloseReason;
+  /** Manual staff bans record a sanction. Rule enforcement passes false. */
+  recordManualSanction?: boolean;
+  actorId?: string | null;
+};
+
+export async function finalizePlayerBanSideEffects(player: Player): Promise<void> {
+  if (player.user) {
+    await CacheInvalidation.invalidateUser(player.user.id);
+  }
+  await reindexBanSideEffects(player.id);
+}
+
 export type SetRerateRequestBanInput =
   | {banned: false}
   | {banned: true; bannedUntil: Date | null};
@@ -151,10 +169,15 @@ export async function setRerateRequestBanStatus(
 export async function setPlayerBanStatus(
   playerId: number,
   input: SetPlayerBanStatusInput,
+  externalTransaction?: Transaction,
+  options?: SetPlayerBanOptions,
 ): Promise<Player> {
-  let transaction: Transaction | undefined;
+  const transaction = externalTransaction ?? options?.transaction ?? await sequelize.transaction();
+  const ownsTransaction = !externalTransaction && !options?.transaction;
+  const recordManual = externalTransaction || options?.transaction
+    ? options?.recordManualSanction === true
+    : options?.recordManualSanction !== false;
   try {
-    transaction = await sequelize.transaction();
     const player = await Player.findByPk(playerId, {
       transaction,
       include: [
@@ -179,23 +202,38 @@ export async function setPlayerBanStatus(
 
     const isBanned = input.isBanned;
     const bannedUntil = isBanned ? input.bannedUntil : null;
+    const now = new Date();
+
+    if (!isBanned || recordManual) {
+      await PlayerSanction.update(
+        {closedAt: now, closeReason: options?.sanctionCloseReason ?? 'manual'},
+        {where: {playerId, closedAt: null}, transaction},
+      );
+    }
+    if (isBanned && recordManual) {
+      await PlayerSanction.create({
+        playerId,
+        kind: 'manual',
+        startsAt: now,
+        endsAt: bannedUntil,
+        appealEligible: bannedUntil == null,
+        createdBy: options?.actorId ?? null,
+      }, {transaction});
+    }
 
     await player.update({isBanned, bannedUntil}, {transaction});
     if (player.user) {
       await setUserPermissionAndSave(player.user, permissionFlags.BANNED, isBanned, transaction);
     }
     await updateAffectedLevelsWorldsFirst(player.id, transaction);
-    await transaction.commit();
-    transaction = undefined;
-
-    if (player.user) {
-      await CacheInvalidation.invalidateUser(player.user.id);
+    if (ownsTransaction) {
+      await transaction.commit();
+      await finalizePlayerBanSideEffects(player);
     }
-    await reindexBanSideEffects(player.id);
 
     return player;
   } catch (error) {
-    await safeTransactionRollback(transaction);
+    if (ownsTransaction) await safeTransactionRollback(transaction);
     throw error;
   }
 }
