@@ -8,6 +8,7 @@ import { parseCdcFields, rowId } from './cdcRowParse.js';
 import { getLevelIdsByArtistId, getLevelIdsByCreatorId, getLevelIdsByPlayerId, getLevelIdsBySongId, getPassIdsByLevelId, getPassIdsByLevelIds, getPlayerIdsByLevelId, getTournamentIdByPlacementId, getTournamentIdsByCreatorId, getTournamentIdsByLevelId, getTournamentIdsByPlayerId, getTournamentIdsBySeriesId } from './cdcFanout.js';
 import { cdcPassProjectorDebounce } from './cdcPassProjectorDebounce.js';
 import { cdcLevelCreditsProjectorDebounce } from './cdcLevelCreditsProjectorDebounce.js';
+import { songDurationRefreshDebounce } from '@/server/services/data/songDurationRefreshDebounce.js';
 import { CDC_PASSES_STREAM_BLOCK_MS } from '@/server/services/elasticsearch/misc/constants.js';
 import { invalidatePackLevelsCachesForLevelIds } from '@/server/services/packs/packDetailCacheService.js';
 import Curation from '@/models/curations/Curation.js';
@@ -267,6 +268,7 @@ export function startCdcProjectors(): void {
               const tournamentIds = await getTournamentIdsByLevelId(id);
               if (tournamentIds.length) await es.reindexTournaments(tournamentIds);
             }
+            songDurationRefreshDebounce.noteLevelChange(op, before, after);
             break;
           }
           case 'passes': {

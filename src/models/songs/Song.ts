@@ -20,11 +20,17 @@ type SongAttributes = {
   verificationState: SongVerificationState;
   tufVerified: boolean;
   extraInfo: string | null;
+  durationMs: number | null;
+  durationSpreadMs: number | null;
+  durationLocked: boolean;
   createdAt: Date;
   updatedAt: Date;
 };
 
-type SongCreationAttributes = Optional<SongAttributes, 'id' | 'tufVerified' | 'createdAt' | 'updatedAt'>;
+type SongCreationAttributes = Optional<
+  SongAttributes,
+  'id' | 'tufVerified' | 'durationMs' | 'durationSpreadMs' | 'durationLocked' | 'createdAt' | 'updatedAt'
+>;
 
 class Song extends Model<SongAttributes, SongCreationAttributes> {
   declare id: number;
@@ -32,6 +38,9 @@ class Song extends Model<SongAttributes, SongCreationAttributes> {
   declare verificationState: SongAttributes['verificationState'];
   declare tufVerified: boolean;
   declare extraInfo: string | null;
+  declare durationMs: number | null;
+  declare durationSpreadMs: number | null;
+  declare durationLocked: boolean;
   declare createdAt: Date;
   declare updatedAt: Date;
 
@@ -68,6 +77,21 @@ Song.init(
     extraInfo: {
       type: DataTypes.TEXT,
       allowNull: true,
+    },
+    durationMs: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      defaultValue: null,
+    },
+    durationSpreadMs: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      defaultValue: null,
+    },
+    durationLocked: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
     },
     createdAt: {
       type: DataTypes.DATE,
