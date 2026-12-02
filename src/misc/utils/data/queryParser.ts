@@ -212,7 +212,7 @@ export const queryParserConfigs = {
     numericFields: ['levelId']
   },
   song: {
-    allowedFields: ['artists'],
+    allowedFields: ['artists', 'time'],
     numericFields: ['artists']
   },
   request: {

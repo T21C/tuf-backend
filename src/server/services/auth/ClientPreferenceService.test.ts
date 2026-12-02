@@ -152,6 +152,42 @@ test('performance.disableOptionalAnimations is a writable boolean', () => {
   );
 });
 
+test('pass rules checkbox can be toggled both ways', () => {
+  const on = sanitizeClientPreferencePatch({
+    [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_CHECKED]: true,
+  });
+  const off = sanitizeClientPreferencePatch({
+    [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_CHECKED]: false,
+  });
+  assert.equal(on[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_CHECKED], true);
+  assert.equal(off[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_CHECKED], false);
+  const merged = mergeClientPreferences(on, off);
+  assert.equal(merged[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_CHECKED], false);
+});
+
+test('pass rules era can be set and cleared', () => {
+  const set = sanitizeClientPreferencePatch({
+    [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA]: 'pass-1',
+  });
+  assert.equal(set[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA], 'pass-1');
+  const cleared = sanitizeClientPreferencePatch({
+    [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA]: null,
+  });
+  assert.equal(cleared[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA], null);
+  const merged = mergeClientPreferences(set, cleared);
+  assert.equal(merged[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA], undefined);
+  const stored = normalizeStoredClientPreferences({
+    [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA]: 'pass-1',
+  });
+  assert.equal(stored[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA], 'pass-1');
+  assert.throws(
+    () => sanitizeClientPreferencePatch({
+      [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA]: 'Pass 1',
+    }),
+    ClientPreferenceError,
+  );
+});
+
 test('writable bools replace', () => {
   const merged = mergeClientPreferences(
     {[CLIENT_PREFERENCE_KEYS.SUBMISSION_DISABLE_MASCOTS]: true},

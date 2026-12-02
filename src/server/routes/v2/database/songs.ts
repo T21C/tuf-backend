@@ -24,6 +24,7 @@ import cdnServiceInstance, { CdnError, respondWithCdnError } from '@/server/serv
 import { multerMemoryCdnImage10Mb as upload } from '@/config/multerMemoryUploads.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
 import { parseSearchQuery, queryParserConfigs, extractFieldValues, extractGeneralSearchTerms } from '@/misc/utils/data/queryParser.js';
+import { songDurationSearchWhere, songDurationTerms } from '@/server/services/data/songDurationSearch.js';
 import { PaginationQuery } from '@/server/interfaces/models/index.js';
 
 
@@ -39,7 +40,7 @@ router.get(
   ApiDoc({
     operationId: 'getSongs',
     summary: 'List songs',
-    description: 'Paginated, searchable song list. Query: page, offset, limit, search, artistId, sort, verificationState, tufVerified.',
+    description: 'Paginated, searchable song list. Query: page, offset, limit, search, artistId, sort, verificationState, tufVerified. search accepts time: with the same duration syntax as level chart length (for example time:>3m, time:<5m). sort accepts DURATION_ASC and DURATION_DESC. Songs with no duration sort last and do not match time:.',
     tags: ['Database', 'Songs'],
     security: ['bearerAuth'],
     query: { page: { schema: { type: 'string' } }, offset: { schema: { type: 'string' } }, limit: { schema: { type: 'string' } }, search: { schema: { type: 'string' } }, artistId: { schema: { type: 'string' } }, sort: { schema: { type: 'string' } }, verificationState: { schema: { type: 'string' } }, tufVerified: { schema: { type: 'string' } } },
@@ -64,10 +65,12 @@ router.get(
     // Parse search query to extract both general search terms and artist count filters
     let artistCountFilter: { min?: number; max?: number; exact?: number } | null = null;
     let searchString = '';
+    let durationFilter = songDurationSearchWhere([]);
 
     if (originalSearchString) {
       const searchGroups = parseSearchQuery(originalSearchString, queryParserConfigs.song);
       logger.debug(`Search groups: ${JSON.stringify(searchGroups)}`);
+      durationFilter = songDurationSearchWhere(songDurationTerms(searchGroups));
 
       // Extract general search terms (field === 'any')
       const generalSearchTerms = extractGeneralSearchTerms(searchGroups);
@@ -107,6 +110,17 @@ router.get(
       }
     }
 
+    if (durationFilter.status === 'impossible') {
+      return res.json({
+        songs: [],
+        total: 0,
+        page,
+        offset,
+        limit,
+        hasMore: false,
+      });
+    }
+
     // Build order clause for sorting
     let order: any[] = [['name', 'ASC']];
     switch (sort) {
@@ -118,6 +132,22 @@ router.get(
         break;
       case 'ID_DESC':
         order = [['id', 'DESC']];
+        break;
+      case 'DURATION_ASC':
+        order = [
+          [sequelize.literal('(`Song`.`durationMs` IS NULL)'), 'ASC'],
+          ['durationMs', 'ASC'],
+          ['name', 'ASC'],
+          ['id', 'ASC'],
+        ];
+        break;
+      case 'DURATION_DESC':
+        order = [
+          [sequelize.literal('(`Song`.`durationMs` IS NULL)'), 'ASC'],
+          ['durationMs', 'DESC'],
+          ['name', 'ASC'],
+          ['id', 'ASC'],
+        ];
         break;
     }
 
@@ -390,6 +420,42 @@ router.get(
       allMatchingIds = [...filteredExactIds, ...filteredPartialIds];
     }
 
+    const usesIdList = Boolean(searchString) || artistSongIds !== null || artistCountFilter != null;
+    let directDurationWhere: Record<string, unknown> | null = null;
+    if (durationFilter.status === 'where') {
+      if (usesIdList) {
+        if (allMatchingIds.length === 0) {
+          return res.json({
+            songs: [],
+            total: 0,
+            page,
+            offset,
+            limit,
+            hasMore: false,
+          });
+        }
+        const matchedSongs = await Song.findAll({
+          where: {[Op.and]: [{id: {[Op.in]: allMatchingIds}}, durationFilter.where]},
+          attributes: ['id'],
+        });
+        const matchedIds = new Set(matchedSongs.map((song) => song.id));
+        allMatchingIds = allMatchingIds.filter((id) => matchedIds.has(id));
+        exactMatchIds = exactMatchIds.filter((id) => matchedIds.has(id));
+        if (allMatchingIds.length === 0) {
+          return res.json({
+            songs: [],
+            total: 0,
+            page,
+            offset,
+            limit,
+            hasMore: false,
+          });
+        }
+      } else {
+        directDurationWhere = durationFilter.where as Record<string, unknown>;
+      }
+    }
+
     // Step 2: Paginate the IDs array
     const totalCount = allMatchingIds.length;
     const paginatedIds = allMatchingIds.slice(offset, offset + limit);
@@ -454,6 +520,11 @@ router.get(
         }
         if (artistSongIds !== null) {
           finalWhere.id = {[Op.in]: artistSongIds};
+        }
+        if (directDurationWhere) {
+          finalWhere = Object.keys(finalWhere).length > 0
+            ? {[Op.and]: [finalWhere, directDurationWhere]}
+            : directDurationWhere;
         }
         queryOptions.where = finalWhere;
         queryOptions.limit = limit;

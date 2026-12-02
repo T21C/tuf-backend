@@ -70,8 +70,13 @@ function creators(group: DurationObservation[]): Set<number> {
   return ids;
 }
 
-function isSupported(group: DurationObservation[]): boolean {
+function isStrong(group: DurationObservation[]): boolean {
   return hashes(group).size >= 2 && creators(group).size >= 2;
+}
+
+/** Two creators, or two hashes, without requiring both. */
+function isCamp(group: DurationObservation[]): boolean {
+  return hashes(group).size >= 2 || creators(group).size >= 2;
 }
 
 function isDoubledExport(longer: number, shorter: number): boolean {
@@ -88,11 +93,52 @@ function publish(group: DurationObservation[]): DurationAgreement {
   };
 }
 
+function byLongestMedian(a: DurationObservation[], b: DurationObservation[]): number {
+  return median(b.map((item) => item.durationMs)) - median(a.map((item) => item.durationMs));
+}
+
+/** Drop a longer group that is about twice a shorter one and has fewer copies. */
+function dropDoubledExports(groups: DurationObservation[][]): DurationObservation[][] {
+  return groups.filter((group) => {
+    const groupMedian = median(group.map((item) => item.durationMs));
+    return !groups.some((other) => {
+      if (other === group) return false;
+      const otherMedian = median(other.map((item) => item.durationMs));
+      return groupMedian > otherMedian
+        && isDoubledExport(groupMedian, otherMedian)
+        && group.length < other.length;
+    });
+  });
+}
+
+/**
+ * Publish the longest group when every other group in the pool is a cut.
+ * Two remaining lengths in the ambiguous band publish nothing.
+ */
+function publishLongestUnlessAmbiguous(pool: DurationObservation[][]): DurationAgreement {
+  const ranked = [...pool].sort(byLongestMedian);
+  const winner = ranked[0]!;
+  const winnerMedian = median(winner.map((item) => item.durationMs));
+  for (const rival of ranked.slice(1)) {
+    const rivalMedian = median(rival.map((item) => item.durationMs));
+    if (rivalMedian <= winnerMedian * CUT_RATIO) continue;
+    if (isCamp(rival) || !isCamp(winner)) return EMPTY;
+  }
+  return publish(winner);
+}
+
 /**
  * Agree a song length from chosen audio files.
- * A group counts only with two different hashes and two charter creators.
- * A shorter supported group at 80% or less of the longest is a cut.
- * Two supported groups between those bounds publish nothing.
+ *
+ * A strong group has two different hashes and two charter creators. It is the
+ * song when it is the only strong group, or when every other strong group is
+ * a cut at 80% or less of the longest. Two strong groups between those bounds
+ * publish nothing. A doubled export about twice as long, with fewer copies,
+ * is dropped first.
+ *
+ * With no strong group, a single measured length is published, including one
+ * chart or one creator re-uploading the same file. A shorter group at 80% or
+ * less of a longer one is a cut and loses. Two undecided lengths publish nothing.
  */
 export function agreeSongDuration(observations: DurationObservation[]): DurationAgreement {
   const usable = observations.filter((observation) =>
@@ -103,27 +149,14 @@ export function agreeSongDuration(observations: DurationObservation[]): Duration
   );
   if (usable.length === 0) return EMPTY;
 
-  const supported = cluster(usable)
-    .filter(isSupported)
-    .sort((a, b) => median(b.map((item) => item.durationMs)) - median(a.map((item) => item.durationMs)));
-
-  const kept = supported.filter((group) => {
-    const groupMedian = median(group.map((item) => item.durationMs));
-    return !supported.some((other) => {
-      if (other === group) return false;
-      const otherMedian = median(other.map((item) => item.durationMs));
-      return groupMedian > otherMedian
-        && isDoubledExport(groupMedian, otherMedian)
-        && group.length < other.length;
-    });
-  });
+  const kept = dropDoubledExports(cluster(usable));
+  const strong = kept.filter(isStrong).sort(byLongestMedian);
+  if (strong.length === 1) return publish(strong[0]!);
+  if (strong.length >= 2) return publishLongestUnlessAmbiguous(strong);
 
   if (kept.length === 0) return EMPTY;
-  const longest = kept[0]!;
-  if (kept.length === 1) return publish(longest);
+  if (kept.length === 1) return publish(kept[0]!);
 
-  const longestMedian = median(longest.map((item) => item.durationMs));
-  const nextMedian = median(kept[1]!.map((item) => item.durationMs));
-  if (nextMedian <= longestMedian * CUT_RATIO) return publish(longest);
-  return EMPTY;
+  const camps = kept.filter(isCamp);
+  return publishLongestUnlessAmbiguous(camps.length > 0 ? camps : kept);
 }

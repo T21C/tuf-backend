@@ -10,6 +10,8 @@ export const CLIENT_PREFERENCE_KEYS = {
   INBOX_PUSH_NUDGE_DISMISSED: 'inbox.pushNudge.dismissed',
   SUBMISSIONS_CDN_TOS_AGREED: 'submissions.cdnTos.agreed',
   SUBMISSIONS_PASS_RULES_READ: 'submissions.passRules.read',
+  SUBMISSIONS_PASS_RULES_ERA: 'submissions.passRules.era',
+  SUBMISSIONS_PASS_RULES_CHECKED: 'submissions.passRules.checked',
   APP_LANGUAGE: 'appLanguage',
   APP_FONT: 'appFont',
   NAV_DROPDOWN_CLICK_MODE: 'navigation.dropdownClickMode',
@@ -44,6 +46,8 @@ export type ClientPreferencesPayload = {
   [CLIENT_PREFERENCE_KEYS.INBOX_PUSH_NUDGE_DISMISSED]?: true;
   [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_CDN_TOS_AGREED]?: true;
   [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_READ]?: true;
+  [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA]?: string | null;
+  [CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_CHECKED]?: boolean;
   [CLIENT_PREFERENCE_KEYS.APP_LANGUAGE]?: string | null;
   [CLIENT_PREFERENCE_KEYS.APP_FONT]?: AppFontPresetId;
   [CLIENT_PREFERENCE_KEYS.NAV_DROPDOWN_CLICK_MODE]?: 'cycle' | 'pin';
@@ -67,6 +71,13 @@ export const STICKY_TRUE_KEYS = new Set<string>([
 ]);
 
 export const NAV_DROPDOWN_CLICK_MODES = ['cycle', 'pin'] as const;
+
+/** Slug stored for the pass-rules era a player has acknowledged. The current era is chosen on the client until admins assign it. */
+const PASS_RULES_ERA_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+function isPassRulesEraSlug(value: unknown): value is string {
+  return typeof value === 'string' && PASS_RULES_ERA_SLUG.test(value);
+}
 
 export class ClientPreferenceError extends Error {
   status: number;
@@ -137,6 +148,18 @@ export function sanitizeClientPreferencePatch(
       continue;
     }
 
+    if (key === CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA) {
+      if (raw === null) {
+        patch[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA] = null;
+        continue;
+      }
+      if (!isPassRulesEraSlug(raw)) {
+        throw new ClientPreferenceError(`${key} must be an era slug or null`);
+      }
+      patch[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA] = raw;
+      continue;
+    }
+
     if (key === CLIENT_PREFERENCE_KEYS.APP_LANGUAGE) {
       if (raw === null) {
         patch[CLIENT_PREFERENCE_KEYS.APP_LANGUAGE] = null;
@@ -170,6 +193,7 @@ export function sanitizeClientPreferencePatch(
       key === CLIENT_PREFERENCE_KEYS.SUBMISSION_MINIMAL_MOTION
       || key === CLIENT_PREFERENCE_KEYS.SUBMISSION_DISABLE_MASCOTS
       || key === CLIENT_PREFERENCE_KEYS.PERFORMANCE_DISABLE_OPTIONAL_ANIMATIONS
+      || key === CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_CHECKED
     ) {
       if (typeof raw !== 'boolean') {
         throw new ClientPreferenceError(`${key} must be a boolean`);
@@ -207,7 +231,10 @@ export function normalizeStoredClientPreferences(
     if (!ALLOWED_CLIENT_PREFERENCE_KEYS.has(key)) continue;
     try {
       const piece = sanitizeClientPreferencePatch({[key]: value});
-      if (key === CLIENT_PREFERENCE_KEYS.APP_LANGUAGE && piece[CLIENT_PREFERENCE_KEYS.APP_LANGUAGE] == null) {
+      if (
+        (key === CLIENT_PREFERENCE_KEYS.APP_LANGUAGE && piece[CLIENT_PREFERENCE_KEYS.APP_LANGUAGE] == null)
+        || (key === CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA && piece[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA] == null)
+      ) {
         continue;
       }
       Object.assign(cleaned, piece);
@@ -233,6 +260,10 @@ export function mergeClientPreferences(
     }
     if (key === CLIENT_PREFERENCE_KEYS.APP_LANGUAGE && value == null) {
       delete next[CLIENT_PREFERENCE_KEYS.APP_LANGUAGE];
+      continue;
+    }
+    if (key === CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA && value == null) {
+      delete next[CLIENT_PREFERENCE_KEYS.SUBMISSIONS_PASS_RULES_ERA];
       continue;
     }
     (next as Record<string, unknown>)[key] = value;
