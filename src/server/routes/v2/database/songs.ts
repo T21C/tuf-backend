@@ -18,6 +18,7 @@ import { annotateLevelsWithLikeState } from '@/misc/utils/data/levelLikeState.js
 import {logger} from '@/server/services/core/LoggerService.js';
 import {safeTransactionRollback} from '@/misc/utils/Utility.js';
 import SongService from '@/server/services/data/SongService.js';
+import { refreshSongDuration } from '@/server/services/data/songDurationRefresh.js';
 import EvidenceService from '@/server/services/data/EvidenceService.js';
 import cdnServiceInstance, { CdnError, respondWithCdnError } from '@/server/services/core/CdnService.js';
 import { multerMemoryCdnImage10Mb as upload } from '@/config/multerMemoryUploads.js';
@@ -711,11 +712,11 @@ router.put(
   ApiDoc({
     operationId: 'putSong',
     summary: 'Update song',
-    description: 'Update song name, verificationState, tufVerified, extraInfo. Super admin.',
+    description: 'Update song name, verificationState, tufVerified, extraInfo, or durationMs. A durationMs number locks that length. null unlocks it and the agreed length is filled again. Super admin.',
     tags: ['Database', 'Songs'],
     security: ['bearerAuth'],
     params: { id: idParamSpec },
-    requestBody: { description: 'name, verificationState, tufVerified, extraInfo', schema: { type: 'object', properties: { name: { type: 'string' }, verificationState: { type: 'string' }, tufVerified: { type: 'boolean' }, extraInfo: { type: 'string' } } }, required: true },
+    requestBody: { description: 'name, verificationState, tufVerified, extraInfo, durationMs', schema: { type: 'object', properties: { name: { type: 'string' }, verificationState: { type: 'string' }, tufVerified: { type: 'boolean' }, extraInfo: { type: 'string' }, durationMs: { oneOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] } } }, required: true },
     responses: { 200: { description: 'Song updated' }, ...standardErrorResponses404500 },
   }),
   async (req: Request, res: Response) => {
@@ -728,7 +729,8 @@ router.put(
       return res.status(404).json({error: 'Song not found'});
     }
 
-    const {name, verificationState, tufVerified, extraInfo} = req.body;
+    const {name, verificationState, tufVerified, extraInfo, durationMs} = req.body;
+    let refillDuration = false;
 
     if (name && typeof name === 'string') {
       song.name = name.trim();
@@ -754,9 +756,33 @@ router.put(
     if (extraInfo !== undefined) {
       song.extraInfo = extraInfo === null || extraInfo === '' ? null : String(extraInfo).trim();
     }
+    if (Object.prototype.hasOwnProperty.call(req.body, 'durationMs')) {
+      if (durationMs === null) {
+        song.durationLocked = false;
+        song.durationMs = null;
+        song.durationSpreadMs = null;
+        refillDuration = true;
+      } else if (typeof durationMs === 'number' && Number.isInteger(durationMs) && durationMs > 0) {
+        song.durationMs = durationMs;
+        song.durationSpreadMs = null;
+        song.durationLocked = true;
+      } else {
+        await safeTransactionRollback(transaction);
+        return res.status(400).json({error: 'durationMs must be a positive integer or null'});
+      }
+    }
 
     await song.save({transaction});
     await transaction.commit();
+
+    if (refillDuration) {
+      try {
+        await refreshSongDuration(song.id);
+        await song.reload();
+      } catch (refreshError) {
+        logger.error('Failed to refill song duration after unlock:', refreshError);
+      }
+    }
 
     return res.json(song);
   } catch (error) {

@@ -16,6 +16,7 @@ import {
 import { scanOversizedLevelFile, type OversizedLevelBasics } from '../domain/level/oversizedHandling/oversizedLevelScan.js';
 import { resolveAudioRelativePath } from '../domain/level/oversizedHandling/oversizedSongPick.js';
 import { readAudioDurationMs } from '../domain/level/oversizedHandling/audioDuration.js';
+import { collectLevelzipAudioFactRows, writeLevelzipAudioFacts } from '../domain/level/levelzipAudioFacts.js';
 import {
     extractLevelPackPayload as archiveExtractLevelPackPayload,
     createZipFromFiles as archiveCreateZipFromFiles,
@@ -612,6 +613,19 @@ async function processArchiveFileInWorkspace(
             });
         }
 
+        const targetLevelFile = targetLevelRelativePath
+            ? allLevelFiles.find((file) => file.relativePath === targetLevelRelativePath)
+            : undefined;
+        const audioFactRows = await collectLevelzipAudioFactRows({
+            fileId: archiveFileId,
+            files: Object.entries(songFiles).map(([relativePath, songFile]) => ({
+                relativePath,
+                localPath: songFile.path as string,
+            })),
+            levelRelativePath: targetLevelRelativePath,
+            settingsSongFilename: targetLevelFile?.songFilename,
+        });
+
         // Start transaction for database operations
         await sendProgress('processing', 90, 'Creating database entry');
         transaction = await cdnSequelize.transaction();
@@ -654,6 +668,8 @@ async function processArchiveFileInWorkspace(
                 uploadedAt: new Date().toISOString(),
             }
         }, { transaction });
+
+        await writeLevelzipAudioFacts(archiveFileId, audioFactRows, transaction);
 
         // Commit the transaction
         await transaction.commit();
