@@ -1,6 +1,7 @@
 #!/usr/bin/env npx tsx
 /**
  * Fill `songs.durationMs` from `levelzip_audio_files` using the agreement rule.
+ * A single measured file is stored. Two real full lengths still stay empty.
  *
  * Run after `backfillLevelzipAudioFacts`. Locked songs are skipped. Re-running
  * does not write a song whose length is already the agreed value.

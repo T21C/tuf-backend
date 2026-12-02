@@ -15,7 +15,6 @@ const backupService = new BackupService();
 const upload = multer({
   dest: os.tmpdir(),
   limits: multipartFieldLimits({
-    fileSize: 1024 * 1024 * 500, // 500MB limit
     files: 1,
   }),
 });

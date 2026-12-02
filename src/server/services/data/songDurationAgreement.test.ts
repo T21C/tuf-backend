@@ -39,12 +39,23 @@ test('Invitation to the Other, 777, and Dream By Coma publish one tight group', 
   assert.deepEqual(agreeSongDuration(dream), { durationMs: 155385, spreadMs: 270 });
 });
 
-test('Time Machine stays empty when one creator uploaded one file twice', () => {
+test('one measured file publishes, including a creator uploading it twice', () => {
+  const onlyChart: DurationObservation[] = [
+    { durationMs: 180000, sha256: 'only', creatorIds: [4] },
+  ];
+  assert.deepEqual(agreeSongDuration(onlyChart), { durationMs: 180000, spreadMs: 0 });
+
   const timeMachine: DurationObservation[] = [
     { durationMs: 277211, sha256: 'time', creatorIds: [3168] },
     { durationMs: 277211, sha256: 'time', creatorIds: [3168] },
   ];
-  assert.deepEqual(agreeSongDuration(timeMachine), { durationMs: null, spreadMs: null });
+  assert.deepEqual(agreeSongDuration(timeMachine), { durationMs: 277211, spreadMs: 0 });
+
+  const sameFileTwoCharters: DurationObservation[] = [
+    { durationMs: 277211, sha256: 'time', creatorIds: [1] },
+    { durationMs: 277211, sha256: 'time', creatorIds: [2] },
+  ];
+  assert.deepEqual(agreeSongDuration(sameFileTwoCharters), { durationMs: 277211, spreadMs: 0 });
 });
 
 test('Crystallized publishes nothing when two full masters both have support', () => {
@@ -76,6 +87,43 @@ test('1KARUGA publishes the full file and ignores one-hash cuts', () => {
     { durationMs: 131720, sha256: 'karu-short', creatorIds: [200] },
   ];
   assert.deepEqual(agreeSongDuration([...full, ...cut]), { durationMs: 346941, spreadMs: 921 });
+});
+
+test('a clear cut loses and two close single charts publish nothing', () => {
+  const cut = [
+    { durationMs: 300000, sha256: 'full', creatorIds: [1] },
+    { durationMs: 100000, sha256: 'edit', creatorIds: [2] },
+  ];
+  assert.deepEqual(agreeSongDuration(cut), { durationMs: 300000, spreadMs: 0 });
+
+  const close = [
+    { durationMs: 160931, sha256: 'a', creatorIds: [1] },
+    { durationMs: 157483, sha256: 'b', creatorIds: [2] },
+  ];
+  assert.deepEqual(agreeSongDuration(close), { durationMs: null, spreadMs: null });
+});
+
+test('a charter majority on one file beats a much longer singleton', () => {
+  const popular = copies(5, 146000, 'short', 1);
+  const longer = [{ durationMs: 418000, sha256: 'long', creatorIds: [99] }];
+  assert.deepEqual(agreeSongDuration([...popular, ...longer]), { durationMs: 146000, spreadMs: 0 });
+});
+
+test('two one-hash camps in the ambiguous band publish nothing', () => {
+  const camps = [
+    ...copies(3, 269000, 'a', 1),
+    ...copies(3, 277000, 'b', 10),
+  ];
+  assert.deepEqual(agreeSongDuration(camps), { durationMs: null, spreadMs: null });
+});
+
+test('a strong group is not replaced by a nearby one-hash camp', () => {
+  const strong = [
+    ...copies(2, 200000, 'a', 1),
+    ...copies(2, 200000, 'b', 3),
+  ];
+  const camp = copies(6, 205000, 'c', 20);
+  assert.deepEqual(agreeSongDuration([...strong, ...camp]), { durationMs: 200000, spreadMs: 0 });
 });
 
 test('a doubled export with fewer copies does not replace the original', () => {
