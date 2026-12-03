@@ -2,8 +2,12 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
+import type { FileFilterCallback } from 'multer';
+import type { Request } from 'express';
 
 import { multipartFieldLimits } from '@/config/multerFieldLimits.js';
+import { cdnImageMimeFilter } from '@/config/multerMemoryUploads.js';
+import { REPORT_EVIDENCE_MAX_FILES } from '@/misc/utils/data/levelRequestValidation.js';
 import { WORKSPACE_ROOT } from '@/server/services/core/WorkspaceService.js';
 
 /**
@@ -20,20 +24,34 @@ export const FORM_UPLOAD_DIR = path.join(WORKSPACE_ROOT, 'form-upload');
 const MAX_EVIDENCE_FILES = 10;
 const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
 
-export const evidenceMultipart = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => {
-      fs.mkdir(FORM_UPLOAD_DIR, { recursive: true }, (err) => {
-        if (err) cb(err, FORM_UPLOAD_DIR);
-        else cb(null, FORM_UPLOAD_DIR);
-      });
-    },
-    filename: (_req, file, cb) => {
-      cb(null, `${crypto.randomUUID()}-${path.basename(file.originalname)}`);
-    },
-  }),
-  limits: multipartFieldLimits({ fileSize: MAX_EVIDENCE_BYTES, files: MAX_EVIDENCE_FILES }),
-}).array('evidence', MAX_EVIDENCE_FILES);
+const evidenceDiskStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    fs.mkdir(FORM_UPLOAD_DIR, { recursive: true }, (err) => {
+      if (err) cb(err, FORM_UPLOAD_DIR);
+      else cb(null, FORM_UPLOAD_DIR);
+    });
+  },
+  filename: (_req, file, cb) => {
+    cb(null, `${crypto.randomUUID()}-${path.basename(file.originalname)}`);
+  },
+});
+
+function createDiskEvidenceMulter(
+  maxFiles: number,
+  fileFilter?: (req: Request, file: Express.Multer.File, cb: FileFilterCallback) => void,
+) {
+  return multer({
+    storage: evidenceDiskStorage,
+    limits: multipartFieldLimits({ fileSize: MAX_EVIDENCE_BYTES, files: maxFiles }),
+    ...(fileFilter ? { fileFilter } : {}),
+  }).array('evidence', maxFiles);
+}
+
+export const evidenceMultipart = createDiskEvidenceMulter(MAX_EVIDENCE_FILES);
+export const reportEvidenceMultipart = createDiskEvidenceMulter(
+  REPORT_EVIDENCE_MAX_FILES,
+  cdnImageMimeFilter,
+);
 
 export const EVIDENCE_LIMITS = {
   maxFiles: MAX_EVIDENCE_FILES,

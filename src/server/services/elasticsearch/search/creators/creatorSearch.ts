@@ -2,9 +2,9 @@ import { Op } from 'sequelize';
 import client, { creatorIndexName } from '@/config/elasticsearch.js';
 import { logger } from '@/server/services/core/LoggerService.js';
 import { applyIdsFilter, rangeOnField, termField } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/esQueryPrimitives.js';
+import { searchElasticPage } from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
 import { validCreatorVerificationStatuses } from '@/config/constants.js';
 import User from '@/models/auth/User.js';
-import { estypes } from '@elastic/elasticsearch';
 import type { FacetQueryV1 } from '@/misc/utils/search/facetQuery.js';
 import { buildFacetDomainClause } from '@/misc/utils/search/facetQuery.js';
 import { buildCreatorCurationCountFilterFromRaw } from '@/misc/utils/search/creatorCurationCountQuery.js';
@@ -266,24 +266,17 @@ export async function searchCreators(options: CreatorSearchOptions): Promise<Cre
     const query = prepared.query;
     const sort = prepared.sort;
 
-    const response = await client.search({
+    const page = await searchElasticPage({
+      label: 'creators',
       index: creatorIndexName,
       query,
       sort,
       from: offset,
       size: limit,
-      track_total_hits: true,
-    }) as estypes.SearchResponse;
+    });
 
-    const sources = response.hits.hits.map((h) => h._source);
-    const hits = await hydrateCreatorUsers(sources);
-    const total = response.hits.total
-      ? typeof response.hits.total === 'number'
-        ? response.hits.total
-        : response.hits.total.value
-      : 0;
-
-    return { hits, total, offset, limit };
+    const hits = await hydrateCreatorUsers(page.hits.map((hit) => hit._source));
+    return { hits, total: page.total, offset, limit };
   } catch (error) {
     logger.error('Error searching creators:', error);
     throw error;

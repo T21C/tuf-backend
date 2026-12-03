@@ -409,6 +409,7 @@ Level.init(
       {fields: [{name: 'song', length: 255}]},
       {fields: [{name: 'artist', length: 255}]},
       {name: 'idx_levels_file_id', fields: ['fileId']},
+      {name: 'idx_levels_diff_visibility_duration', fields: ['diffId', 'isDeleted', 'isHidden', 'levelLengthInMs']},
     ],
   },
 );

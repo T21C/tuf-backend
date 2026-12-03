@@ -13,6 +13,8 @@ export const LEVEL_REQUEST_TYPES = [
 export const REPORT_REQUEST_TYPES = ['level_report', 'pass_report'] as const;
 export const REPORT_OTHER_SLUG = 'other';
 export const REPORT_REASON_MIN_LENGTH = 10;
+export const REPORT_EVIDENCE_MAX_FILES = 5;
+export const REPORT_EVIDENCE_MAX_BYTES = 10 * 1024 * 1024;
 
 export type LevelRequestType = (typeof LEVEL_REQUEST_TYPES)[number];
 
@@ -108,6 +110,42 @@ export function isCurationRequestType(type: string): type is 'curation' | 'curat
 
 export function isReportRequestType(type: string): type is 'level_report' | 'pass_report' {
   return type === 'level_report' || type === 'pass_report';
+}
+
+export function normalizeReportEvidenceUrls(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const url = item.trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    urls.push(url);
+  }
+  return urls;
+}
+
+export function resolveKeptReportEvidenceUrls(previous: unknown, requested: unknown): string[] {
+  const previousUrls = normalizeReportEvidenceUrls(previous);
+  if (!Array.isArray(requested)) return previousUrls;
+  const previousSet = new Set(previousUrls);
+  return normalizeReportEvidenceUrls(requested).filter((url) => previousSet.has(url));
+}
+
+export function reportEvidenceExceedsCap(keptCount: number, newFileCount: number): boolean {
+  return keptCount + newFileCount > REPORT_EVIDENCE_MAX_FILES;
+}
+
+export function removedReportEvidenceUrls(previous: unknown, kept: string[]): string[] {
+  const keptSet = new Set(kept);
+  return normalizeReportEvidenceUrls(previous).filter((url) => !keptSet.has(url));
+}
+
+export function clearReportEvidences(
+  payload: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  return {...(payload && typeof payload === 'object' ? payload : {}), evidences: []};
 }
 
 export function curationRequestTypeForLevel(hasCuration: boolean): 'curation' | 'curation_rerate' {

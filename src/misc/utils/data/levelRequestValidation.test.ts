@@ -13,6 +13,12 @@ import {
   openRequestTypesFor,
   isReportRequestType,
   REPORT_REASON_MIN_LENGTH,
+  REPORT_EVIDENCE_MAX_FILES,
+  normalizeReportEvidenceUrls,
+  resolveKeptReportEvidenceUrls,
+  reportEvidenceExceedsCap,
+  removedReportEvidenceUrls,
+  clearReportEvidences,
   tagRequestIssue,
   COMPLETED_LEVEL_REQUEST_STATUSES,
   completedRequestsFilter,
@@ -374,4 +380,38 @@ test('terminal requests have no pipeline actions unless a Discord post remains',
     ['delete_discord'],
   );
   assert.deepEqual(actionsForRequest('info_change', 'completed'), []);
+});
+
+test('report evidence is capped at 5 files including kept URLs', () => {
+  assert.equal(REPORT_EVIDENCE_MAX_FILES, 5);
+  assert.equal(reportEvidenceExceedsCap(0, 5), false);
+  assert.equal(reportEvidenceExceedsCap(5, 0), false);
+  assert.equal(reportEvidenceExceedsCap(3, 2), false);
+  assert.equal(reportEvidenceExceedsCap(3, 3), true);
+  assert.equal(reportEvidenceExceedsCap(5, 1), true);
+  assert.equal(reportEvidenceExceedsCap(0, 6), true);
+});
+
+test('reject clears stored report evidence URLs', () => {
+  const previous = ['https://cdn.example/a.png', 'https://cdn.example/b.png', 'https://cdn.example/a.png', '', 1];
+  assert.deepEqual(normalizeReportEvidenceUrls(previous), [
+    'https://cdn.example/a.png',
+    'https://cdn.example/b.png',
+  ]);
+  assert.deepEqual(
+    resolveKeptReportEvidenceUrls(previous, ['https://cdn.example/b.png', 'https://other.example/x.png']),
+    ['https://cdn.example/b.png'],
+  );
+  assert.deepEqual(
+    resolveKeptReportEvidenceUrls(previous, undefined),
+    ['https://cdn.example/a.png', 'https://cdn.example/b.png'],
+  );
+  assert.deepEqual(
+    removedReportEvidenceUrls(previous, ['https://cdn.example/b.png']),
+    ['https://cdn.example/a.png'],
+  );
+  assert.deepEqual(
+    clearReportEvidences({ruleSlug: 'other', evidences: previous}),
+    {ruleSlug: 'other', evidences: []},
+  );
 });

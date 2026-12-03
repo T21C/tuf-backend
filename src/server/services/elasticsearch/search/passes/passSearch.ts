@@ -1,4 +1,4 @@
-import client, { passIndexName } from '@/config/elasticsearch.js';
+import { passIndexName } from '@/config/elasticsearch.js';
 import { logger } from '@/server/services/core/LoggerService.js';
 import { Op } from 'sequelize';
 import Difficulty from '@/models/levels/Difficulty.js';
@@ -16,8 +16,7 @@ import {
 import { buildPassFieldSearchQuery } from '@/server/services/elasticsearch/search/passes/passFieldQuery.js';
 import { getDifficultySortOrderByDiffId } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/filterResolvers.js';
 import { buildPrimaryDifficultySortScript } from '@/server/services/elasticsearch/search/tools/primaryDifficultySort.js';
-import { shouldUseRegularSearch, optimizeQueryForScroll } from '@/server/services/elasticsearch/search/tools/scrollHelpers.js';
-import { fetchDeepSearchPage } from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
+import { searchElasticPage } from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
 import {
   getSeededRandomSortOptions,
   isRandomSortParam,
@@ -214,102 +213,24 @@ export async function searchPasses(query: string, filters: any = {}, userPlayerI
 
     // Validate and limit offset to prevent integer overflow
     const maxOffset = 2147483647; // Maximum 32-bit integer
-    const maxResultWindow = 10000; // Elasticsearch's default max_result_window
     const offset = Math.min(Math.max(0, Number(filters.offset) || 0), maxOffset);
     const limit = Math.min(100, Math.max(1, Number(filters.limit) || 30));
-
-    // If we need to access results beyond maxResultWindow, use scroll API
-    if (offset + limit > maxResultWindow) {
-      return searchPassesWithScroll(searchQuery, filters.sort, offset, limit);
-    }
-
-    // Regular search for results within maxResultWindow
-    const response = await client.search({
+    const sort = await getPassSortOptions(filters.sort);
+    const { hits: windowHits, total } = await searchElasticPage({
+      label: 'passes',
       index: passIndexName,
       query: searchQuery,
-      sort: await getPassSortOptions(filters.sort),
+      sort,
       from: offset,
       size: limit,
-      track_total_hits: true,
     });
 
     // Convert PUA characters back to original special characters in the results
-    const hits = response.hits.hits.map(hit => {
-      const source = hit._source as Record<string, any>;
-      return convertPassSearchHit(source);
-    });
-
-    return {
-      hits,
-      total: response.hits.total ? (typeof response.hits.total === 'number' ? response.hits.total : response.hits.total.value) : 0
-    };
-  } catch (error) {
-    logger.error('Error searching passes:', error);
-    throw error;
-  }
-}
-
-async function searchPassesWithScroll(
-  searchQuery: any,
-  sort: string | undefined,
-  offset: number,
-  limit: number
-): Promise<{ hits: any[], total: number }> {
-  try {
-    // Get sort options
-    const sortOptions = await getPassSortOptions(sort);
-
-    // Check if we should use regular search instead of scroll
-    if (shouldUseRegularSearch(sortOptions)) {
-      logger.warn('Using regular search instead of scroll due to sort type');
-      return searchPassesWithRegularSearch(searchQuery, sortOptions, offset, limit);
-    }
-
-    const { hits: windowHits, total } = await fetchDeepSearchPage({
-      label: 'passes',
-      index: passIndexName,
-      query: optimizeQueryForScroll(searchQuery),
-      sort: sortOptions,
-      offset,
-      limit,
-      trackScores: true,
-    });
-
     const hits = windowHits.map((hit) => convertPassSearchHit(hit._source as Record<string, any>));
+
     return { hits, total };
   } catch (error) {
-    logger.error('Error in scroll search:', error);
-    throw error;
-  }
-}
-
-async function searchPassesWithRegularSearch(
-  searchQuery: any,
-  sortOptions: any[],
-  offset: number,
-  limit: number
-): Promise<{ hits: any[], total: number }> {
-  try {
-    const response = await client.search({
-      index: passIndexName,
-      query: searchQuery,
-      sort: sortOptions,
-      from: offset,
-      size: limit,
-      track_total_hits: true,
-    });
-
-    const hits = response.hits.hits.map(hit => {
-      const source = hit._source as Record<string, any>;
-      return convertPassSearchHit(source);
-    });
-
-    return {
-      hits,
-      total: response.hits.total ? (typeof response.hits.total === 'number' ? response.hits.total : response.hits.total.value) : 0
-    };
-  } catch (error) {
-    logger.error('Error in regular search:', error);
+    logger.error('Error searching passes:', error);
     throw error;
   }
 }

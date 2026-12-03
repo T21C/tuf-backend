@@ -1,3 +1,4 @@
+import fs from 'fs';
 import {Op, QueryTypes, col, fn, type Transaction} from 'sequelize';
 import {getSequelizeForModelGroup} from '@/config/db.js';
 import Level from '@/models/levels/Level.js';
@@ -19,7 +20,7 @@ import {permissionFlags} from '@/config/constants.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import {hasFlag} from '@/misc/utils/auth/permissionUtils.js';
 import {safeTransactionRollback, sanitizeTextInput} from '@/misc/utils/Utility.js';
-import {CdnError} from '@/server/services/core/CdnService.js';
+import cdnServiceInstance, {CdnError} from '@/server/services/core/CdnService.js';
 import {cleanUpCdnFile} from '@/server/routes/v2/misc/form/shared/cdnCleanup.js';
 import {
   DownloadAttachError,
@@ -73,6 +74,11 @@ import {
   isReportRequestType,
   REPORT_OTHER_SLUG,
   REPORT_REASON_MIN_LENGTH,
+  REPORT_EVIDENCE_MAX_FILES,
+  resolveKeptReportEvidenceUrls,
+  reportEvidenceExceedsCap,
+  removedReportEvidenceUrls,
+  clearReportEvidences,
   normalizePositiveIdList,
   normalizePguRequest,
   openRequestTypesFor,
@@ -313,6 +319,70 @@ async function buildReportPayload(
     payload.passId = pass.id;
   }
   return payload;
+}
+
+async function readEvidenceBuffer(file: Express.Multer.File): Promise<Buffer> {
+  if (Buffer.isBuffer(file.buffer) && file.buffer.length > 0) return file.buffer;
+  if (file.path) return fs.promises.readFile(file.path);
+  throw new LevelRequestError(400, 'evidence', 'Evidence image could not be read');
+}
+
+async function deleteReportEvidenceUrls(urls: string[]): Promise<void> {
+  for (const url of urls) {
+    try {
+      await cdnServiceInstance.deleteFileForStoredUrl(url);
+    } catch (error) {
+      logger.error('Failed to delete report evidence from CDN', {url, error});
+    }
+  }
+}
+
+async function attachReportEvidence(
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+  files: Express.Multer.File[],
+  previousPayload: Record<string, unknown> | null,
+): Promise<{payload: Record<string, unknown>; uploadedUrls: string[]; removedUrls: string[]}> {
+  const previous = previousPayload?.evidences;
+  const kept = resolveKeptReportEvidenceUrls(previous, body.evidences);
+  if (reportEvidenceExceedsCap(kept.length, files.length)) {
+    throw new LevelRequestError(
+      400,
+      'evidence_max',
+      `You can attach up to ${REPORT_EVIDENCE_MAX_FILES} images`,
+      {max: REPORT_EVIDENCE_MAX_FILES},
+    );
+  }
+
+  const uploadedUrls: string[] = [];
+  try {
+    for (const file of files) {
+      const buffer = await readEvidenceBuffer(file);
+      const result = await cdnServiceInstance.uploadImage(
+        buffer,
+        file.originalname || 'evidence.png',
+        'EVIDENCE',
+      );
+      const url = result?.urls?.original;
+      if (typeof url !== 'string' || !url) {
+        throw new LevelRequestError(502, 'evidence', 'Evidence image could not be uploaded');
+      }
+      uploadedUrls.push(url);
+    }
+  } catch (error) {
+    await deleteReportEvidenceUrls(uploadedUrls);
+    if (error instanceof LevelRequestError) throw error;
+    if (error instanceof CdnError) {
+      throw new LevelRequestError(502, 'evidence', error.message);
+    }
+    throw error;
+  }
+
+  return {
+    payload: {...payload, evidences: [...kept, ...uploadedUrls]},
+    uploadedUrls,
+    removedUrls: removedReportEvidenceUrls(previous, kept),
+  };
 }
 
 async function levelHasCuration(levelId: number): Promise<boolean> {
@@ -1113,7 +1183,12 @@ async function writeDownloadRequest(
   }
 }
 
-export async function createLevelRequest(user: Viewer, levelId: number, body: Record<string, unknown>) {
+export async function createLevelRequest(
+  user: Viewer,
+  levelId: number,
+  body: Record<string, unknown>,
+  evidenceFiles: Express.Multer.File[] = [],
+) {
   if (!isLevelRequestType(body.type)) {
     throw new LevelRequestError(400, 'type', 'Unknown request type');
   }
@@ -1144,14 +1219,20 @@ export async function createLevelRequest(user: Viewer, levelId: number, body: Re
   let ingested: IngestedLevelZip | null = null;
   let saved = false;
   return writeDownloadRequest(async () => {
+    let uploadedEvidenceUrls: string[] = [];
     try {
-      const payload = type === 'info_change' && body.kind === 'download'
+      let payload = type === 'info_change' && body.kind === 'download'
         ? await (async () => {
           const prepared = await prepareDownloadChange(user.id, body, level, null);
           ingested = prepared.ingested;
           return prepared.payload;
         })()
         : await buildPayload(type, body, level, reason);
+      if (isReportRequestType(type)) {
+        const attached = await attachReportEvidence(payload, body, evidenceFiles, null);
+        payload = attached.payload;
+        uploadedEvidenceUrls = attached.uploadedUrls;
+      }
       const request = await LevelRequest.create({
         type,
         levelId,
@@ -1167,13 +1248,21 @@ export async function createLevelRequest(user: Viewer, levelId: number, body: Re
       await echoNewLevelRequest(request, level);
       return {request: await serializeLevelRequest(request, user), ingested};
     } catch (err) {
-      if (!saved) await discardIngestedLevelZip(ingested);
+      if (!saved) {
+        await discardIngestedLevelZip(ingested);
+        await deleteReportEvidenceUrls(uploadedEvidenceUrls);
+      }
       throw err;
     }
   });
 }
 
-export async function updateOwnLevelRequest(user: Viewer, requestId: number, body: Record<string, unknown>) {
+export async function updateOwnLevelRequest(
+  user: Viewer,
+  requestId: number,
+  body: Record<string, unknown>,
+  evidenceFiles: Express.Multer.File[] = [],
+) {
   const request = await LevelRequest.findByPk(requestId);
   if (!request) throw new LevelRequestError(404, 'missing', 'Request not found');
   if (request.requesterUserId !== user.id) throw new LevelRequestError(403, 'forbidden', 'You cannot edit this request');
@@ -1197,6 +1286,8 @@ export async function updateOwnLevelRequest(user: Viewer, requestId: number, bod
   let ingested: IngestedLevelZip | null = null;
   let saved = false;
   return writeDownloadRequest(async () => {
+    let uploadedEvidenceUrls: string[] = [];
+    let removedEvidenceUrls: string[] = [];
     try {
       let payload: Record<string, unknown>;
       if (request.type === 'info_change' && nextKind === 'download') {
@@ -1212,9 +1303,16 @@ export async function updateOwnLevelRequest(user: Viewer, requestId: number, bod
           if (typeof previousFrozenId === 'number') payload.frozenDiffId = previousFrozenId;
           if (typeof previousFrozenName === 'string') payload.frozenDiffName = previousFrozenName;
         }
+        if (isReportRequestType(request.type)) {
+          const attached = await attachReportEvidence(payload, nextBody, evidenceFiles, request.payload);
+          payload = attached.payload;
+          uploadedEvidenceUrls = attached.uploadedUrls;
+          removedEvidenceUrls = attached.removedUrls;
+        }
       }
       await request.update({reason, payload});
       saved = true;
+      await deleteReportEvidenceUrls(removedEvidenceUrls);
       const nextFileId = stagedDownloadFileId(payload);
       if (previousFileId && previousFileId !== nextFileId) {
         await cleanUpCdnFile(previousFileId);
@@ -1222,7 +1320,10 @@ export async function updateOwnLevelRequest(user: Viewer, requestId: number, bod
       await cancelIngestedLevelZipSession(ingested);
       return {request: await serializeLevelRequest(request, user), ingested};
     } catch (err) {
-      if (!saved) await discardIngestedLevelZip(ingested);
+      if (!saved) {
+        await discardIngestedLevelZip(ingested);
+        await deleteReportEvidenceUrls(uploadedEvidenceUrls);
+      }
       throw err;
     }
   });
@@ -1535,10 +1636,17 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
 
   if (action === 'reject') {
     await deleteStagedDownload(request.payload);
+    const reportPayload = isReportRequestType(request.type)
+      ? clearReportEvidences(request.payload)
+      : null;
+    if (reportPayload) {
+      await deleteReportEvidenceUrls(removedReportEvidenceUrls(request.payload?.evidences, []));
+    }
     await request.update(withLastActor(user, {
       ...notePatch,
       status: 'rejected',
       resolvedAt: request.resolvedAt || new Date(),
+      ...(reportPayload ? {payload: reportPayload} : {}),
     }));
     await notifyRequester(request, {actor: user});
     return serializeLevelRequest(request, user);

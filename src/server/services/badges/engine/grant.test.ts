@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nextAwardState, undoAwardState } from './grant.js';
+import { nextAwardState, stableCollectionProofs, undoAwardState } from './grant.js';
+
+test('unordered collection proofs retain the displayed first 100 across database access plans', () => {
+  const previous = Array.from({ length: 130 }, (_, i) => 130 - i);
+  const otherQueryOrder = [...previous].reverse();
+  assert.equal(stableCollectionProofs(previous, otherQueryOrder), previous);
+  const changed = otherQueryOrder.filter(id => id !== 115);
+  const expected = previous.filter(id => id !== 115).concat([131, 141]);
+  const stored = stableCollectionProofs(previous, [141, ...changed, 131]);
+  assert.deepEqual(stored, expected);
+  assert.deepEqual(stableCollectionProofs(stored, [131, 141, ...changed]).slice(0, 100), expected.slice(0, 100));
+  assert.deepEqual(stableCollectionProofs(undefined, [7, 3, 5]), [3, 5, 7]);
+});
 
 test('nextAwardState writes the first award as tier 1', () => {
   const awarded = nextAwardState(null, [{ minTier: 1, label: 'Bronze' }], 9, '2026-01-01T00:00:00.000Z');

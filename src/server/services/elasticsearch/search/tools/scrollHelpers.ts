@@ -1,11 +1,8 @@
 /**
- * Previously used to divert non-deterministic Math.random() sorts away from scroll.
- * Seeded random_score sorts are deterministic, so scroll/from-size work like any other sort.
+ * Deep pages (past `index.max_result_window`) rewrite a leading wildcard that
+ * is not also a trailing wildcard into a match_phrase. Seeded random_score
+ * sorts stay on the same search_after walk as every other sort.
  */
-export function shouldUseRegularSearch(_sortOptions: any[]): boolean {
-  return false;
-}
-
 export function optimizeQueryForScroll(searchQuery: any): any {
   const optimizedQuery = JSON.parse(JSON.stringify(searchQuery));
 

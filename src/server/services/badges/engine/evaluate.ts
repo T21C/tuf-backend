@@ -1,13 +1,15 @@
 import { formatAccuracyRatio } from './accuracyText.js';
+import { chartsById } from './chartIndex.js';
 import { formulaMatches, type FormulaContext } from './formula.js';
+import { evalCollectionExpression, planCollectionExpression } from './collectionExpr.js';
 import { barForCredit, shownRequirement, tierForCredit } from './curve.js';
 import {
+  cachedOwnerCoverage,
   cachedOwnerDifficultyCounts,
   catalogDifficultyCoverage,
   frozenDifficultyCount,
   identitiesFromPasses,
   lookupDifficultyCount,
-  ownerDifficultyCounts,
   type OwnerDifficultyCounts,
 } from './difficultyCoverage.js';
 import { difficultyFamily, difficultyNumber, identityKey, type IdentityMode, type LinkInfo } from './identity.js';
@@ -135,7 +137,7 @@ function emptyResult(): EvalResult {
 }
 
 function chartOf(input: OwnerInput, levelId: number): ChartFact | undefined {
-  return indexCharts(input.charts, input.links).byId.get(levelId);
+  return chartsById(input.charts).get(levelId);
 }
 
 function linkOf(input: OwnerInput, levelId: number): LinkInfo | null {
@@ -1105,7 +1107,7 @@ function levelRecord(def: BadgeDraft, input: OwnerInput, chart: ChartFact): Valu
 }
 
 type ChartIndex = {
-  byId: Map<number, ChartFact>;
+  byId: ReadonlyMap<number, ChartFact>;
   byDifficulty: Map<string, ChartFact[]>;
   links: Record<number, LinkInfo>;
   identities: Map<IdentityMode, Map<number, string>>;
@@ -1136,11 +1138,10 @@ const levelTables = new WeakMap<ChartFact[], LevelTable>();
 function indexCharts(charts: ChartFact[], links: Record<number, LinkInfo>): ChartIndex {
   const cached = chartIndexes.get(charts);
   if (cached && cached.links === links) return cached;
-  const byId = new Map<number, ChartFact>();
+  const byId = chartsById(charts);
   const byDifficulty = new Map<string, ChartFact[]>();
   for (const chart of charts) {
     throwIfBadgeCancelled();
-    byId.set(chart.id, chart);
     const list = byDifficulty.get(chart.diffName);
     if (list) list.push(chart);
     else byDifficulty.set(chart.diffName, [chart]);
@@ -1163,15 +1164,22 @@ function chartIdentity(index: ChartIndex, mode: IdentityMode, levelId: number): 
   return map.get(levelId) ?? identityKey(mode, levelId, index.links[levelId] ?? null);
 }
 
-function cacheableOwnerIdentities(def: BadgeDraft, input: OwnerInput): boolean {
-  return !input.frozenIds
-    && (def.backfill !== 'forward' || !input.since);
-}
+// A backfill can evaluate several definitions with the same publication cutoff.
+const forwardPassWindows = new WeakMap<PassFact[], Map<string, PassFact[]>>();
 
-function ownerClearedIdentities(def: BadgeDraft, input: OwnerInput, passes?: PassFact[]): Set<string> {
-  const table = catalogDifficultyCoverage(input.charts, input.links, def.identity);
-  const source = cacheableOwnerIdentities(def, input) ? input.passes : (passes ?? scopedPasses(def, input));
-  return identitiesFromPasses(table, input.links, source);
+function passesInWindow(def: BadgeDraft, input: OwnerInput): PassFact[] {
+  if (def.backfill !== 'forward' || !input.since) return input.passes;
+  let windows = forwardPassWindows.get(input.passes);
+  if (!windows) {
+    windows = new Map();
+    forwardPassWindows.set(input.passes, windows);
+  }
+  let passes = windows.get(input.since);
+  if (!passes) {
+    passes = eligiblePasses(def, input, false);
+    windows.set(input.since, passes);
+  }
+  return passes;
 }
 
 function indexWorld(world: WorldPass[]): WorldIndex {
@@ -1288,15 +1296,16 @@ function numberList(value: Value): number[] {
 }
 
 function scopedPasses(def: BadgeDraft, input: OwnerInput): PassFact[] {
+  const passes = passesInWindow(def, input);
   const frozen = input.frozenIds ? new Set(input.frozenIds) : null;
-  return eligiblePasses(def, input, false).filter((pass) => !frozen || frozen.has(pass.levelId));
+  return frozen ? passes.filter((pass) => frozen.has(pass.levelId)) : passes;
 }
 
 function valueScope(
   def: BadgeDraft,
   input: OwnerInput,
   names: Set<string>,
-  captured?: Set<number>,
+  captured?: number[][],
   matchedPasses?: Set<number>,
   difficultyMemo?: Map<string, Value>,
 ): Map<string, Value> {
@@ -1304,16 +1313,13 @@ function valueScope(
   const needLevels = names.has('levels') || names.has('mine') || names.has('lead') || names.has('complete');
   const needMine = names.has('mine') || names.has('complete');
   const needRatings = names.has('ratings');
-  const needDifficulty = names.has('difficulty');
-  const liveDifficulty = needDifficulty && cacheableOwnerIdentities(def, input);
-  const needScopedPasses = needClears
-    || (needMine && def.audience !== 'creator')
-    || (needDifficulty && !liveDifficulty);
+  const needScopedPasses = needClears || (needMine && def.audience !== 'creator');
   const passes = needScopedPasses ? scopedPasses(def, input) : [];
   const clears = needClears ? passes.map((pass) => clearRecord(def, input, pass)) : [];
   if (needClears) markFirstClears(clears);
   const frozen = input.frozenIds ? new Set(input.frozenIds) : null;
-  const catalogCharts = frozen ? input.charts.filter((chart) => frozen.has(chart.id)) : input.charts;
+  const catalogCharts = frozen && (needLevels || names.has('blocks'))
+    ? input.charts.filter((chart) => frozen.has(chart.id)) : input.charts;
   const charts = !needLevels ? [] : catalogCharts;
   const levels = !needLevels ? [] : levelsFor(def, input, charts);
   const clearedLevelIds = needMine && def.audience !== 'creator'
@@ -1324,7 +1330,6 @@ function valueScope(
     : def.audience === 'creator'
       ? levels.filter((level) => rowVal(level, 'ownerIsCharter') === true || rowVal(level, 'ownerIsVfxer') === true)
       : levels.filter((level) => clearedLevelIds?.has(rowNum(level, 'levelId') ?? -1));
-  const clearedIdentities = needDifficulty && !liveDifficulty ? ownerClearedIdentities(def, input, passes) : null;
   return new Map<string, Value>([
     ['clears', clears],
     ['levels', levels],
@@ -1400,7 +1405,8 @@ function valueScope(
       String(args[0] ?? ''),
       def,
       input,
-      clearedIdentities,
+      typeof args[1] === 'number' ? args[1] : undefined,
+      frozen,
       captured,
       difficultyMemo,
     ))],
@@ -1415,7 +1421,7 @@ function valueScope(
     ['prefix', fn((args) => prefixCount(input, clears, String(args[0] ?? '')))],
     ['gap', fn(() => maxGapDays(clears))],
     ['pack', fn(() => {
-      const byId = indexCharts(input.charts, input.links).byId;
+      const byId = chartsById(input.charts);
       return (input.packLevels[def.params.packId ?? 0] ?? []).filter((id) => byId.has(id));
     })],
     ['maxGroup', fn((args) => maxGroup(rowsOf(args[0] ?? null), String(args[1] ?? ''), String(args[2] ?? '')))],
@@ -1707,44 +1713,48 @@ function difficultyValue(
   name: string,
   def: BadgeDraft,
   input: OwnerInput,
-  clearedIdentities: Set<string> | null,
-  captured?: Set<number>,
+  maxDurationMs: number | undefined,
+  frozen: Set<number> | null,
+  captured?: number[][],
   memo?: Map<string, Value>,
 ): Value {
-  const cached = memo?.get(name);
+  const key = JSON.stringify([name, maxDurationMs]);
+  const cached = memo?.get(key);
   if (cached) return cached;
-  const table = catalogDifficultyCoverage(input.charts, input.links, def.identity);
+  const table = catalogDifficultyCoverage(input.charts, input.links, def.identity, maxDurationMs);
+  const passes = passesInWindow(def, input);
   let total = 0;
   let cleared = 0;
   let ratio: number | null = null;
   let captureIds: number[] = [];
-  if (input.frozenIds) {
+  if (frozen) {
+    // Bounded snapshots freeze the required charts. An eligible linked clear can still
+    // prove a frozen identity, just as it did when the badge was earned.
+    const ownerIdentities = maxDurationMs === undefined
+      ? identitiesFromPasses(table, input.links, passes, frozen)
+      : cachedOwnerCoverage(table, input.links, passes).identities;
     const sliced = frozenDifficultyCount(
       table,
       name,
-      new Set(input.frozenIds),
-      clearedIdentities ?? ownerClearedIdentities(def, input),
+      frozen,
+      ownerIdentities,
     );
     total = sliced.count.total;
     cleared = sliced.count.cleared;
     ratio = sliced.count.ratio;
     captureIds = sliced.levelIds;
   } else {
-    const counts = input.difficultyCounts?.[def.identity]
-      ?? (cacheableOwnerIdentities(def, input)
-        ? cachedOwnerDifficultyCounts(input.charts, input.links, def.identity, input.passes)
-        : ownerDifficultyCounts(table, clearedIdentities ?? ownerClearedIdentities(def, input)));
+    const prepared = maxDurationMs === undefined && passes === input.passes ? input.difficultyCounts?.[def.identity] : undefined;
+    const counts = prepared ?? cachedOwnerDifficultyCounts(input.charts, input.links, def.identity, passes, maxDurationMs);
     const count = lookupDifficultyCount(counts, name);
     total = count.total;
     cleared = count.cleared;
     ratio = count.ratio;
     captureIds = table.byName.get(name)?.levelIds ?? [];
   }
-  if (captured) {
-    for (const id of captureIds) captured.add(id);
-  }
+  if (captureIds.length) captured?.push(captureIds);
   const value = row({ total, cleared, ratio });
-  memo?.set(name, value);
+  memo?.set(key, value);
   return value;
 }
 
@@ -1844,8 +1854,11 @@ function evalPlanNode(node: PlanNode, slots: RollupSlots): Value {
   }
 }
 
-function finalizeValue(result: EvalResult, value: Value, provingPassIds: number[], captured: Set<number>, grant: BadgeDraft['grant']): EvalResult {
-  const snapshotIds = grant === 'persistSnapshot' && captured.size > 0 ? [...captured] : null;
+function finalizeValue(result: EvalResult, value: Value, provingPassIds: number[], captured: number[][], grant: BadgeDraft['grant']): EvalResult {
+  // Each coverage bucket already has unique level IDs. Most snapshot formulas use a single
+  // bucket, shared by every owner, so only multi-bucket formulas need to walk and merge IDs.
+  const snapshotIds = grant !== 'persistSnapshot' || !captured.length
+    ? null : captured.length === 1 ? captured[0] : [...new Set(captured.flat())];
   if (value && typeof value === 'object' && !Array.isArray(value) && value.kind === 'row' && typeof value.fields.tier === 'number') {
     const tier = Math.max(0, Math.floor(value.fields.tier));
     const credit = typeof value.fields.credit === 'number' ? value.fields.credit : tier;
@@ -1862,7 +1875,7 @@ function finalizeValue(result: EvalResult, value: Value, provingPassIds: number[
 function evaluateValue(def: BadgeDraft, input: OwnerInput): EvalResult {
   const result = emptyResult();
   const matchedPasses = new Set<number>();
-  const captured = new Set<number>();
+  const captured: number[][] = [];
   try {
     const parsed = parseValueExpr(def.params.expression || '');
     if (!parsed.ok) return result;
@@ -1883,8 +1896,16 @@ function evaluateValue(def: BadgeDraft, input: OwnerInput): EvalResult {
       for (const key of collectPlanSlotKeys(plan.node)) {
         const slot = slots.get(key);
         for (const id of slot?.provingPassIds ?? []) matchedPasses.add(id);
-        for (const id of slot?.coverage?.levelIds ?? []) captured.add(id);
+        if (slot?.coverage?.levelIds.length) captured.push(slot.coverage.levelIds);
       }
+      return finalizeValue(result, value, [...matchedPasses], captured, def.grant);
+    }
+    const collection = planCollectionExpression(parsed.ast);
+    if (collection) {
+      const value = evalCollectionExpression(
+        collection, valueScope(def, input, new Set()), input.charts, passesInWindow(def, input),
+        input.frozenIds, input.packLevels[def.params.packId ?? 0], matchedPasses,
+      );
       return finalizeValue(result, value, [...matchedPasses], captured, def.grant);
     }
     const names = valueExprNames(parsed.ast);

@@ -14,6 +14,16 @@ export type StoredBadge = {
   snapshotIds: number[] | null;
 };
 
+/** Collection counts use proofs as a set. Preserve the displayed order across different SQL plans. */
+export function stableCollectionProofs(previous: number[] | undefined, next: number[]): number[] {
+  if (next.length < 2) return next;
+  if (previous?.length === next.length && previous.every((id, index) => id === next[index])) return previous;
+  const added = new Set(next);
+  const kept = previous?.filter(id => added.delete(id)) ?? [];
+  if (!added.size && kept.length === previous?.length) return previous;
+  return kept.concat([...added].sort((left, right) => left - right));
+}
+
 export function applyGrant(input: {
   grant: GrantMode;
   labels: readonly TierLabel[];

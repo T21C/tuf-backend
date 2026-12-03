@@ -12,23 +12,21 @@ import {
   watchBadgeJob,
 } from './cancelSignal.js';
 import { evaluateBadge, type OwnerInput } from '../engine/evaluate.js';
-import {
-  catalogDifficultyCoverage,
-  identityModesForDifficultyBadges,
-  prepareOwnerDifficultyCounts,
-} from '../engine/difficultyCoverage.js';
-import { applyGrant, type StoredBadge } from '../engine/grant.js';
+import { applyGrant, stableCollectionProofs, type StoredBadge } from '../engine/grant.js';
+import { playerCollectionPlan } from '../engine/collectionExpr.js';
 import { loadBadgeCatalog, type BadgeCatalog } from '../catalog/load.js';
+import { collectionScope } from '../catalog/collections.js';
 import {
   defMatchesSlice,
   needsGlobalWorld,
   needsWorld,
   packDefMatches,
 } from '../engine/interest.js';
-import { computeRollups, planValueSource, unionDemands } from '../engine/planExpr.js';
+import { boundedCoverageScope, computeRollups, planValueSource, unionDemands } from '../engine/planExpr.js';
 import type { BadgeDraft } from '../engine/params.js';
 import { definitionFromRow, type DefinitionRow } from './definitions.js';
 import { skipsBadgeJob } from './definitionSave.js';
+import { parseDefinitionBatch, reconcileFrozenPool, type DefinitionBatch } from './definitionBatch.js';
 import { parseDirt, type BadgeDirt } from './dirt.js';
 import { compareOwners, inOwnerRange, ownerRangeFrom, parseOwnerKind } from './owners.js';
 
@@ -63,16 +61,20 @@ async function select<T>(sql: string, replacements?: Record<string, unknown>): P
   return badgeDb().query(sql, { replacements, type: QueryTypes.SELECT }) as Promise<T[]>;
 }
 
-async function loadDefinitions(job: JobRow): Promise<BadgeDraft[]> {
-  const sql = job.definitionId
+async function loadDefinitions(job: JobRow, batch: DefinitionBatch | null): Promise<BadgeDraft[]> {
+  const sql = batch ? 'SELECT * FROM badge_definitions WHERE id IN (:ids)'
+    : job.definitionId
     ? 'SELECT * FROM badge_definitions WHERE id = :id'
     : 'SELECT * FROM badge_definitions WHERE enabled = 1';
-  const rows = await select<DefinitionRow>(sql, { id: job.definitionId });
+  const rows = await select<DefinitionRow>(sql, batch ? { ids: [...batch.expressions.keys()] } : { id: job.definitionId });
   const defs = rows.map(definitionFromRow).filter((row): row is BadgeDraft => (
     row != null && row.enabled && !skipsBadgeJob(row)
   ));
   const kind = parseOwnerKind(job.ownerKind);
-  const scoped = kind ? defs.filter((def) => def.audience === kind) : defs;
+  const scoped = defs.filter((def) => {
+    const expected = batch?.expressions.get(def.id!);
+    return (!kind || def.audience === kind) && (expected === undefined || def.params.expression === expected);
+  });
   if (job.scope === 'pack') {
     return scoped.filter((def) => packDefMatches(def, job.packId == null ? null : Number(job.packId)));
   }
@@ -486,7 +488,7 @@ function uniquePositive(ids: number[]): number[] {
 async function ownersForDirty(dirt: BadgeDirt, definitions: BadgeDraft[], catalog: BadgeCatalog): Promise<OwnerWork[]> {
   const hotPlayerDefs = definitions.filter((def) => defMatchesSlice(def, 'hotPlayer'));
   const hotCreatorDefs = definitions.filter((def) => defMatchesSlice(def, 'hotCreator'));
-  const worldDefs = definitions.filter((def) => defMatchesSlice(def, 'chartWorld'));
+  const levelDefs = definitions.filter((def) => defMatchesSlice(def, 'level'));
   const catalogDefs = definitions.filter((def) => defMatchesSlice(def, 'catalog'));
   const packDefs = definitions.filter((def) => {
     if (!defMatchesSlice(def, 'pack')) return false;
@@ -501,24 +503,24 @@ async function ownersForDirty(dirt: BadgeDirt, definitions: BadgeDraft[], catalo
   for (const id of dirt.creators) {
     if (hotCreatorDefs.length) owners.push({ audience: 'creator', id, defs: hotCreatorDefs });
   }
-  if (dirt.levels.length && worldDefs.length) {
+  if (dirt.levels.length && levelDefs.length) {
     const playerIds = new Set(await playerIdsForLevels(dirt.levels));
     for (const pass of catalog.passes) {
       if (dirt.levels.includes(pass.levelId)) playerIds.add(pass.playerId);
     }
-    const playerWorldDefs = worldDefs.filter((def) => def.audience === 'player');
+    const playerLevelDefs = levelDefs.filter((def) => def.audience === 'player');
     for (const id of playerIds) {
-      if (playerWorldDefs.length) owners.push({ audience: 'player', id, defs: playerWorldDefs });
+      if (playerLevelDefs.length) owners.push({ audience: 'player', id, defs: playerLevelDefs });
     }
-    const creatorWorldDefs = worldDefs.filter((def) => def.audience === 'creator');
-    if (creatorWorldDefs.length) {
+    const creatorLevelDefs = levelDefs.filter((def) => def.audience === 'creator');
+    if (creatorLevelDefs.length) {
       const creatorIds = new Set<number>();
       for (const levelId of dirt.levels) {
         const chart = catalog.charts.find((item) => item.id === levelId);
         for (const id of chart?.charterIds ?? []) creatorIds.add(id);
         for (const id of chart?.vfxerIds ?? []) creatorIds.add(id);
       }
-      for (const id of creatorIds) owners.push({ audience: 'creator', id, defs: creatorWorldDefs });
+      for (const id of creatorIds) owners.push({ audience: 'creator', id, defs: creatorLevelDefs });
     }
   }
   if (dirt.packs.length && packDefs.length) {
@@ -568,9 +570,14 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
     definitionProgress: {},
   });
   await stopIfCancelled(Number(job.id));
-  const loaded = await loadDefinitions(job);
+  const batch = job.scope === 'definitions' ? parseDefinitionBatch(job.dirt) : null;
+  const loaded = await loadDefinitions(job, batch);
+  if (!loaded.length) {
+    return { summary: 'No matching definitions to recompute.', skips: { placeholder: 0, unknownTime: 0, missingDifficulty: 0 } };
+  }
   const dirt = job.scope === 'dirty' ? parseDirt(job.dirt) : null;
   const definitions = loaded;
+  const collectionProofIds = new Set(definitions.filter(def => playerCollectionPlan(def)?.readsClearRows).map(def => def.id));
   await stopIfCancelled(Number(job.id));
   const catalogNeedWorld = dirt
     ? dirt.levels.length > 0 && definitions.some(needsWorld)
@@ -579,22 +586,17 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
   const needAllPlayers = Boolean(dirt && (dirt.catalog || dirt.packs.length > 0 || (catalogNeedWorld && globalWorld)));
   const warmPlayers = dirt?.levels.length ? await playerIdsForLevels(dirt.levels) : [];
   const scopedPlayerIds = uniquePositive([...(dirt?.players ?? []), ...warmPlayers]);
+  const { ownerFrom, ownerTo } = jobOwnerRange(job);
   const catalog = await loadBadgeCatalog({
+    coverage: boundedCoverageScope(definitions),
+    collections: collectionScope(definitions),
+    playerRange: { from: ownerFrom, to: ownerTo },
     playerIds: dirt
       ? (needAllPlayers ? undefined : (scopedPlayerIds.length ? scopedPlayerIds : [0]))
       : (job.scope === 'player' && job.playerId ? [Number(job.playerId)] : undefined),
     needWorld: catalogNeedWorld,
     worldLevelIds: dirt && catalogNeedWorld && !globalWorld ? dirt.levels : undefined,
   });
-  const playerDifficultyModes = identityModesForDifficultyBadges(
-    definitions.filter((def) => def.audience === 'player'),
-  );
-  const creatorDifficultyModes = identityModesForDifficultyBadges(
-    definitions.filter((def) => def.audience === 'creator'),
-  );
-  for (const mode of new Set([...playerDifficultyModes, ...creatorDifficultyModes])) {
-    catalogDifficultyCoverage(catalog.charts, catalog.links, mode);
-  }
   await stopIfCancelled(Number(job.id));
   const passesByPlayer = new Map<number, BadgeCatalog['passes']>();
   for (const pass of catalog.passes) {
@@ -701,19 +703,12 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
       const userId = owner.audience === 'creator'
         ? catalog.creatorUsers[owner.id] ?? null
         : catalog.playerUsers[owner.id] ?? null;
-      const difficultyCounts = prepareOwnerDifficultyCounts(
-        catalog.charts,
-        catalog.links,
-        passes,
-        owner.audience === 'creator' ? creatorDifficultyModes : playerDifficultyModes,
-      );
       const rollups = computeRollups(
         {
           passes,
           charts: catalog.charts,
           links: catalog.links,
           ownerId: owner.id,
-          difficultyCounts,
         },
         unionDemands(audienceDefs.map((def) => (
           def.reducer === 'value' ? planValueSource(def.params.expression || '', def.identity) : null
@@ -730,7 +725,6 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
         reviews: catalog.reviews,
         ratings: userId ? catalog.ratingsByUser[userId] ?? [] : [],
         world: catalog.world,
-        difficultyCounts,
         rollups,
       };
       for (let index = 0; index < audienceDefs.length; index += 1) {
@@ -743,10 +737,15 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
         currentOwnerName = (owner.audience === 'creator' ? names.creators : names.players).get(owner.id) || null;
         badgeCursor = index + 1;
         await writeProgress();
-        const previous = job.replaceState ? null : states.get(stateKey(def.audience, owner.id, def.id)) ?? null;
+        let previous = job.replaceState ? null : states.get(stateKey(def.audience, owner.id, def.id)) ?? null;
         const frozen = def.grant === 'persistSnapshot' && !job.replaceState ? previous?.snapshotIds ?? null : null;
         const started = performance.now();
-        const result = evaluateBadge(def, { ...inputBase, frozenIds: frozen, since: def.publishedAt });
+        let result = evaluateBadge(def, { ...inputBase, frozenIds: frozen, since: def.publishedAt });
+        const reopenBelow = frozen && batch?.reopenBelow.get(def.id!);
+        if (reopenBelow) {
+          ({ previous, next: result } = reconcileFrozenPool(previous, result, reopenBelow,
+            () => evaluateBadge(def, { ...inputBase, frozenIds: null, since: def.publishedAt })));
+        }
         const elapsed = performance.now() - started;
         const timing = definitionTimings.get(def.id) ?? { name: def.name, audience: def.audience, runs: 0, totalMs: 0 };
         timing.runs += 1;
@@ -764,6 +763,9 @@ export async function runBadgeJob(job: JobRow): Promise<{ summary: string; skips
           replace: Boolean(job.replaceState),
           now,
         });
+        if (collectionProofIds.has(def.id)) {
+          stored.provingPassIds = stableCollectionProofs(previous?.provingPassIds, stored.provingPassIds);
+        }
         await queueState(def.audience, owner.id, def.id, stored);
         definitionCounts.set(def.id, (definitionCounts.get(def.id) ?? 0) + 1);
       }
@@ -863,7 +865,7 @@ async function claimNextJob(): Promise<{ job: JobRow; resumed: boolean } | null>
            ) THEN 0
            WHEN scope = 'dirty' AND JSON_LENGTH(IFNULL(JSON_EXTRACT(dirt, '$.levels'), JSON_ARRAY())) > 0 THEN 1
            WHEN scope = 'dirty' THEN 2
-           WHEN scope = 'definition' THEN 3
+           WHEN scope IN ('definition', 'definitions') THEN 3
            WHEN scope = 'all' THEN 4
            ELSE 5
          END,
