@@ -9,6 +9,7 @@ import User from '@/models/auth/User.js';
 import Rating from '@/models/levels/Rating.js';
 import Pass from '@/models/passes/Pass.js';
 import {clipDiscordDescription} from '@/misc/utils/textLimits.js';
+import {creatorTeamLabel} from '@/misc/utils/Utility.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import {
   formatDifficultyRangeMarks,
@@ -107,7 +108,8 @@ export async function createdByLine(
 
 function creatorLabel(level: Level | null | undefined): string {
   if (!level) return '';
-  if (level.team) return level.team;
+  const team = creatorTeamLabel(level);
+  if (team) return team;
   const names = (level.levelCredits || [])
     .filter((credit) => String(credit.role).toLowerCase() === 'charter')
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id - b.id)

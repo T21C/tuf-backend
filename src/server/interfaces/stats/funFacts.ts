@@ -89,6 +89,11 @@ export interface PlayerFunFacts {
   worldsFirstByDifficulty: Record<string, number>;
   /** diffId string -> number of world's-first perfect passes on that difficulty */
   worldsFirstPPByDifficulty: Record<string, number>;
+  /**
+   * diffId string -> passes where one clear is both the world's first and the
+   * world's first pure perfect. Separate WF and WF PP passes do not count.
+   */
+  worldsFirstAndPpByDifficulty: Record<string, number>;
   clearsByDifficultyType: {
     PGU: number;
     SPECIAL: number;

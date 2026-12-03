@@ -1,5 +1,4 @@
 import { CDN_CONFIG, PUBLIC_CDN_BASE_URL, stripCdnBaseUrl } from '@/externalServices/cdnService/config.js';
-import { ILevel } from '@/server/interfaces/models/index.js';
 import LevelCredit from '@/models/levels/LevelCredit.js';
 
 export { validateFeelingRating } from './feelingRating.js';
@@ -273,13 +272,43 @@ export function sortLevelCredits<T extends CreditOrderable>(
     .map(({credit}) => credit);
 }
 
-export const formatCreatorDisplay = (level: ILevel) => {
-  // If team exists, it takes priority
+export type CreatorTeamSource = {
+  team?: unknown;
+  teamName?: unknown;
+  teamObject?: {name?: unknown} | null;
+};
+
+function trimmedDisplayText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Team label from any shape the API uses.
+ * A non-empty name always wins over charter/vfx credit formatting.
+ */
+export function creatorTeamLabel(level: CreatorTeamSource | null | undefined): string {
+  if (!level) return '';
+  const direct = level.team;
+  const fromTeam =
+    typeof direct === 'string'
+      ? direct
+      : direct && typeof direct === 'object'
+        ? (direct as {name?: unknown}).name
+        : '';
+  return (
+    trimmedDisplayText(fromTeam) ||
+    trimmedDisplayText(level.teamObject?.name) ||
+    trimmedDisplayText(level.teamName)
+  );
+}
+
+export const formatCreatorDisplay = (
+  level: (CreatorTeamSource & {levelCredits?: LevelCredit[] | null}) | null | undefined,
+) => {
   if (!level) return '';
 
-  if (level.team) {
-    return level.team;
-  }
+  const team = creatorTeamLabel(level);
+  if (team) return team;
 
   const sortedCredits = sortLevelCredits(level.levelCredits);
   // If no credits, fall back to creator field

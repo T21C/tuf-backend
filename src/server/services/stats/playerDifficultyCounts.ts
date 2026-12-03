@@ -6,7 +6,8 @@ function countsSql(forBadgePanel: boolean) {
     ${forBadgePanel
       ? 'COUNT(DISTINCT CASE WHEN p.isWorldsFirst = 1 THEN p.levelId END)'
       : 'SUM(CASE WHEN p.isWorldsFirst = 1 THEN 1 ELSE 0 END)'} AS cntWf,
-    SUM(CASE WHEN p.isWorldsFirstPP = 1 THEN 1 ELSE 0 END) AS cntWfpp
+    SUM(CASE WHEN p.isWorldsFirstPP = 1 THEN 1 ELSE 0 END) AS cntWfpp,
+    SUM(CASE WHEN p.isWorldsFirst = 1 AND p.isWorldsFirstPP = 1 THEN 1 ELSE 0 END) AS cntWfAndPp
   FROM passes p
   INNER JOIN levels l ON l.id = p.levelId AND IFNULL(l.isDeleted, 0) = 0
     ${forBadgePanel ? 'AND IFNULL(l.isHidden, 0) = 0' : ''}

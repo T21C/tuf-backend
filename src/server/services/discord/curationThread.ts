@@ -10,6 +10,7 @@ import CurationType from '@/models/curations/CurationType.js';
 import User from '@/models/auth/User.js';
 import OAuthProvider from '@/models/auth/OAuthProvider.js';
 import {clipDiscordDescription} from '@/misc/utils/textLimits.js';
+import {creatorTeamLabel} from '@/misc/utils/Utility.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import {sortCurationTypesByOrder} from '@/misc/utils/data/curationOrdering.js';
 import {
@@ -67,7 +68,8 @@ function teamPing(enabled: boolean): {text: string; roleIds: string[]} {
 
 function creatorLabel(level: Level | null | undefined): string {
   if (!level) return '';
-  if (level.team) return level.team;
+  const team = creatorTeamLabel(level);
+  if (team) return team;
   const names = (level.levelCredits || [])
     .filter((credit) => String(credit.role).toLowerCase() === 'charter')
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id - b.id)
