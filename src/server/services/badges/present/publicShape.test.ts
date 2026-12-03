@@ -69,6 +69,7 @@ test('a stored award stays visible after the expression stops matching', () => {
     requestable: false,
   });
   assert.equal(view?.earned, true);
+  assert.equal(view?.slug, 'manual-badge');
   assert.equal(view?.tier, 2);
   assert.equal(view?.requestable, false);
   assert.equal(view?.maxTier, null);

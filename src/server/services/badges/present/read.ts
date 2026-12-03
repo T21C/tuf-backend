@@ -1,5 +1,7 @@
 import { QueryTypes } from 'sequelize';
 import { getSequelizeForModelGroup } from '@/config/db.js';
+import { publicBadgeDifficultyCountsSql } from '../../stats/playerDifficultyCounts.js';
+import { readDifficultyLevels, specialDifficultyClearCountsSql, type DifficultyPage } from './difficultyLevels.js';
 import { coerceJudgements } from '../engine/judgement.js';
 import { definitionFromRow } from '../jobs/definitions.js';
 import { toPublicBadge, type ProvingClear, type PublicBadge, type PublicBadgePendingRequest } from './publicShape.js';
@@ -32,6 +34,28 @@ async function select<T>(sql: string, replacements?: Record<string, unknown>): P
 
 function asIds(value: unknown): number[] {
   return Array.isArray(value) ? value.map((item) => Number(item)).filter((item) => Number.isInteger(item)) : [];
+}
+
+async function readDifficultyProgress(playerId: number) {
+  const db = getSequelizeForModelGroup('passes');
+  const [rows, specials] = await Promise.all([
+    db.query<{ diffId: number; cntNoDupes: number; cntWf: number }>(
+      publicBadgeDifficultyCountsSql, { replacements: { playerId, includeHidden: 0 }, type: QueryTypes.SELECT }),
+    db.query<{ diffId: number; count: number }>(
+      specialDifficultyClearCountsSql, { replacements: { playerId }, type: QueryTypes.SELECT }),
+  ]);
+  const clearsByDifficulty: Record<string, number> = {};
+  const worldsFirstByDifficulty: Record<string, number> = {};
+  for (const row of rows) {
+    clearsByDifficulty[row.diffId] = Number(row.cntNoDupes);
+    if (Number(row.cntWf) > 0) worldsFirstByDifficulty[row.diffId] = Number(row.cntWf);
+  }
+  for (const row of specials) clearsByDifficulty[row.diffId] = Number(row.count);
+  return { clearsByDifficulty, worldsFirstByDifficulty };
+}
+
+export function readPlayerDifficultyLevels(playerId: number, difficultyId: number, page: DifficultyPage) {
+  return readDifficultyLevels(select, playerId, difficultyId, page);
 }
 
 function displayState(
@@ -199,7 +223,10 @@ export async function readOwnerBadges(audience: 'player' | 'creator', ownerId: n
       .filter((row) => confirmIds.has(Number(row.definitionId)))
       .flatMap((row) => asIds(row.provingPassIds).slice(0, 100)),
   )];
-  const passes = await provingPasses(provingIds);
+  const [passes, difficultyProgress] = await Promise.all([
+    provingPasses(provingIds),
+    audience === 'player' ? readDifficultyProgress(ownerId) : undefined,
+  ]);
   const badges: PublicBadge[] = [];
   for (const { def, placement } of definitions) {
     const row = def.id ? stateById.get(def.id) : undefined;
@@ -234,6 +261,7 @@ export async function readOwnerBadges(audience: 'player' | 'creator', ownerId: n
   const earned = new Set(badges.filter((badge) => badge.earned).map((badge) => badge.id));
   return {
     canEquip,
+    ...(difficultyProgress && { difficultyProgress }),
     equippedIds: equips.map((row) => Number(row.definitionId)).filter((id) => earned.has(id)).slice(0, 5),
     badges,
   };

@@ -9,6 +9,9 @@ import { getLevelIdsByArtistId, getLevelIdsByCreatorId, getLevelIdsByPlayerId, g
 import { cdcPassProjectorDebounce } from './cdcPassProjectorDebounce.js';
 import { cdcLevelCreditsProjectorDebounce } from './cdcLevelCreditsProjectorDebounce.js';
 import { songDurationRefreshDebounce } from '@/server/services/data/songDurationRefreshDebounce.js';
+import { enqueueDurationChange } from '@/server/services/badges/jobs/durationJobs.js';
+import { enqueueBadgeDirt } from '@/server/services/badges/jobs/signals.js';
+import type { SparseLevelColumns } from '@/externalServices/cdcService/levelCoverageColumns.js';
 import { CDC_PASSES_STREAM_BLOCK_MS } from '@/server/services/elasticsearch/misc/constants.js';
 import { invalidatePackLevelsCachesForLevelIds } from '@/server/services/packs/packDetailCacheService.js';
 import Curation from '@/models/curations/Curation.js';
@@ -230,8 +233,11 @@ export function startCdcProjectors(): void {
           case 'levels': {
             const id = rowId(before, after);
             if (id == null) return;
-            const diffChanged = op === 'u' && num(before?.diffId) !== num(after?.diffId);
+            const columns: SparseLevelColumns | undefined = fields.levelCoverageColumns ? JSON.parse(fields.levelCoverageColumns) : undefined;
+            await enqueueDurationChange(id, before, after, columns);
+            const diffChanged = op === 'u' && (columns ? columns.after.includes('diffId') : num(before?.diffId) !== num(after?.diffId));
             if (diffChanged) {
+              await enqueueBadgeDirt({ levels: [id] });
               try {
                 await rematerializeCommunityTagsForLevel(id);
               } catch (error) {

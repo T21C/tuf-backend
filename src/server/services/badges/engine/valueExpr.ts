@@ -61,7 +61,9 @@ export function parseValueExpr(input: string | null | undefined): { ok: true; as
   if (cached) return cached;
   let parsed: { ok: true; ast: Ast } | { ok: false; error: string };
   try {
-    parsed = { ok: true, ast: new Parser(text).parse() };
+    const ast = new Parser(text).parse();
+    if (text.includes('difficulty')) durationCalls(ast);
+    parsed = { ok: true, ast };
   } catch (error) {
     parsed = { ok: false, error: error instanceof Error ? error.message : 'Invalid expression' };
   }
@@ -69,56 +71,69 @@ export function parseValueExpr(input: string | null | undefined): { ok: true; as
   return parsed;
 }
 
-export function valueExprNames(ast: Ast): Set<string> {
+export function valueExprNames(ast: Ast, members?: Set<string>): Set<string> {
   const names = new Set<string>();
-  collectNames(ast, names, new Set());
+  visit(ast, new Set(), (node, bound) => {
+    if (node.k === 'name' && !bound.has(node.name)) names.add(node.name);
+    if (members && node.k === 'member') members.add(node.name);
+    if (members && node.k === 'index' && node.key.k === 'str') members.add(node.key.v);
+  });
   return names;
 }
 
-function collectNames(ast: Ast, names: Set<string>, bound: Set<string>): void {
-  switch (ast.k) {
-    case 'name':
-      if (!bound.has(ast.name)) names.add(ast.name);
-      return;
-    case 'array':
-      for (const item of ast.items) collectNames(item, names, bound);
-      return;
-    case 'arrow': {
-      const next = new Set(bound);
-      for (const param of ast.params) next.add(param);
-      collectNames(ast.body, names, next);
-      return;
+export type DurationCall = { label: string | null; maxDurationMs: number };
+const durationCallsByAst = new WeakMap<Ast, DurationCall[]>();
+
+/** Validate and collect built-in duration filters, including those inside lambdas. */
+export function durationCalls(ast: Ast): DurationCall[] {
+  const cached = durationCallsByAst.get(ast);
+  if (cached) return cached;
+  const calls: DurationCall[] = [];
+  visit(ast, new Set(), (node, bound) => {
+    if (node.k !== 'call' || node.callee.k !== 'name' || node.callee.name !== 'difficulty' || bound.has('difficulty')) return;
+    if (node.args.length < 2) return;
+    const [label, limit] = node.args;
+    if (node.args.length !== 2 || limit.k !== 'num' || !Number.isSafeInteger(limit.v) || limit.v <= 0) {
+      throw new ValueError('difficulty(name, maxDurationMs) expects a positive integer literal in milliseconds');
     }
+    calls.push({ label: label.k === 'str' ? label.v : null, maxDurationMs: limit.v });
+  });
+  durationCallsByAst.set(ast, calls);
+  return calls;
+}
+
+function visit(ast: Ast, bound: Set<string>, inspect: (node: Ast, bound: Set<string>) => void): void {
+  inspect(ast, bound);
+  switch (ast.k) {
+    case 'array':
+      for (const item of ast.items) visit(item, bound, inspect);
+      return;
+    case 'arrow':
+      visit(ast.body, new Set([...bound, ...ast.params]), inspect);
+      return;
     case 'un':
-      collectNames(ast.a, names, bound);
+    case 'member':
+      visit(ast.a, bound, inspect);
       return;
     case 'bin':
     case 'and':
     case 'or':
-      collectNames(ast.a, names, bound);
-      collectNames(ast.b, names, bound);
+      visit(ast.a, bound, inspect);
+      visit(ast.b, bound, inspect);
       return;
     case 'if':
-      collectNames(ast.c, names, bound);
-      collectNames(ast.a, names, bound);
-      collectNames(ast.b, names, bound);
-      return;
-    case 'member':
-      collectNames(ast.a, names, bound);
+      visit(ast.c, bound, inspect);
+      visit(ast.a, bound, inspect);
+      visit(ast.b, bound, inspect);
       return;
     case 'index':
-      collectNames(ast.a, names, bound);
-      collectNames(ast.key, names, bound);
+      visit(ast.a, bound, inspect);
+      visit(ast.key, bound, inspect);
       return;
     case 'call':
-      collectNames(ast.callee, names, bound);
-      for (const arg of ast.args) collectNames(arg, names, bound);
-      return;
     case 'method':
-      collectNames(ast.a, names, bound);
-      for (const arg of ast.args) collectNames(arg, names, bound);
-      return;
-    default:
+      visit(ast.k === 'call' ? ast.callee : ast.a, bound, inspect);
+      for (const arg of ast.args) visit(arg, bound, inspect);
       return;
   }
 }

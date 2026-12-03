@@ -4,6 +4,9 @@ import { difficultyAt, isUnknownUploadTime } from '../engine/difficultyAt.js';
 import { coerceJudgements, isAncientPlaceholder, type JudgementBuckets } from '../engine/judgement.js';
 import type { LinkInfo } from '../engine/identity.js';
 import type { BadgeSetValues, ChartFact, PassFact, WorldPass } from '../engine/evaluate.js';
+import { loadCoverageCatalog, type CatalogCoverageFilter } from './coverage.js';
+import { loadCollectionCatalog, type CollectionScope } from './collections.js';
+import type { PlayerRange } from './scoped.js';
 
 type Sql = Record<string, unknown>;
 
@@ -38,9 +41,18 @@ export type BadgeCatalog = {
 
 export async function loadBadgeCatalog(options: {
   playerIds?: number[];
+  playerRange?: PlayerRange;
+  coverage?: CatalogCoverageFilter;
+  collections?: CollectionScope;
   needWorld: boolean;
   worldLevelIds?: number[];
 }): Promise<BadgeCatalog> {
+  if (options.coverage && !options.needWorld) {
+    return loadCoverageCatalog(rows, options.coverage, options.playerIds, options.playerRange);
+  }
+  if (options.collections && !options.needWorld) {
+    return loadCollectionCatalog(rows, options.collections, options.playerIds, options.playerRange);
+  }
   const [difficulties, charts, credits, curations, references, links, artists, history, packs, sets] = await Promise.all([
     rows<{ id: number; name: string }>('SELECT id, name FROM difficulties'),
     rows<{

@@ -1,6 +1,7 @@
 import { CDC_STREAM_PREFIX } from './constants.js';
 import { CDC_STREAM_FIELDS } from '@/server/services/eventBus/types.js';
 import type { CdcOp } from '@/server/services/eventBus/types.js';
+import type { SparseLevelColumns } from './levelCoverageColumns.js';
 
 function jsonReplacer(_key: string, value: unknown): unknown {
   if (value instanceof Buffer) {
@@ -28,6 +29,7 @@ export async function publishCdcRow(args: {
   after: Record<string, unknown> | null;
   binlogFilename: string;
   binlogPosition: number;
+  levelCoverageColumns?: SparseLevelColumns;
 }): Promise<void> {
   const streamKey = `${CDC_STREAM_PREFIX}${args.table}`;
   await args.client.xAdd(streamKey, '*', {
@@ -38,5 +40,6 @@ export async function publishCdcRow(args: {
     [CDC_STREAM_FIELDS.after]: serializeRow(args.after),
     [CDC_STREAM_FIELDS.binlogFilename]: args.binlogFilename,
     [CDC_STREAM_FIELDS.binlogPosition]: String(args.binlogPosition),
+    ...(args.levelCoverageColumns && { levelCoverageColumns: JSON.stringify(args.levelCoverageColumns) }),
   });
 }

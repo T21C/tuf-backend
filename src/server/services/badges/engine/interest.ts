@@ -1,9 +1,9 @@
 import { parseValueExpr, valueExprNames } from './valueExpr.js';
 import type { BadgeDraft } from './params.js';
 
-export type BadgeInterest = 'ownerPass' | 'chartWorld' | 'catalog' | 'pack' | 'creator';
+export type BadgeInterest = 'ownerPass' | 'levelPass' | 'chartWorld' | 'catalog' | 'pack' | 'creator';
 
-export type InterestSlice = 'hotPlayer' | 'hotCreator' | 'chartWorld' | 'catalog' | 'pack';
+export type InterestSlice = 'hotPlayer' | 'hotCreator' | 'level' | 'catalog' | 'pack';
 
 const WORLD_VALUE_NAMES = new Set(['nth', 'lead', 'shared', 'first']);
 
@@ -50,7 +50,12 @@ export function badgeInterests(def: BadgeDraft): Set<BadgeInterest> {
 function addValueInterests(def: BadgeDraft, tags: Set<BadgeInterest>): void {
   const expression = def.params.expression || '';
   const parsed = parseValueExpr(expression);
-  const names = parsed.ok ? valueExprNames(parsed.ast) : new Set<string>();
+  const members = new Set<string>();
+  const names = parsed.ok ? valueExprNames(parsed.ast, members) : new Set<string>();
+  // A rerate or a reassigned first changes clear rows for players on the level.
+  if (names.has('clears') && ['difficulty', 'worldsFirst', 'isWorldsFirst', 'worldsFirstPP'].some(field => members.has(field))) {
+    tags.add('levelPass');
+  }
   if ([...WORLD_VALUE_NAMES].some((name) => names.has(name))) {
     tags.add('chartWorld');
   }
@@ -89,8 +94,8 @@ export function defMatchesSlice(def: BadgeDraft, slice: InterestSlice): boolean 
       return def.audience === 'player' && (tags.has('ownerPass') || tags.has('catalog') || tags.has('pack'));
     case 'hotCreator':
       return def.audience === 'creator';
-    case 'chartWorld':
-      return tags.has('chartWorld');
+    case 'level':
+      return tags.has('chartWorld') || tags.has('levelPass');
     case 'catalog':
       return tags.has('catalog');
     case 'pack':

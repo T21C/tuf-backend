@@ -1,5 +1,6 @@
 import {getSequelizeForModelGroup} from '@/config/db.js';
 import {QueryTypes} from 'sequelize';
+import {playerDifficultyCountsSql} from './playerDifficultyCounts.js';
 import type {PlayerFunFacts} from '@/server/interfaces/stats/funFacts.js';
 import User from '@/models/auth/User.js';
 import Player from '@/models/players/Player.js';
@@ -253,47 +254,12 @@ export async function computePlayerFunFacts(
       ) AS highestBpmClearedPassId
   `;
 
-  // `clearsByDifficulty`: raw pass count per difficulty.
-  // `clearsByDifficultyNoDupes`: one row per (player, level) — same rule as
-  // `PlayerStatsService.getEnrichedPlayer` uniquePasses (best scoreV2 wins).
-  // The `isDuplicate` column means “duplicate of another *level*”, not replay
-  // clears on the same chart. `counts.duplicatePasses` adds replay extras
-  // (COUNT(*) − COUNT(DISTINCT levelId)) to the `isDuplicate` sum.
-  const diffSql = `
-    WITH ranked AS (
-      SELECT
-        l.diffId AS diffId,
-        d.type AS diffType,
-        IFNULL(p.isWorldsFirst, 0) AS is_wf,
-        IFNULL(p.isWorldsFirstPP, 0) AS is_wfpp,
-        ROW_NUMBER() OVER (
-          PARTITION BY p.playerId, p.levelId
-          ORDER BY IFNULL(p.scoreV2, 0) DESC, p.id DESC
-        ) AS rn_level
-      FROM passes p
-      INNER JOIN levels l ON l.id = p.levelId AND IFNULL(l.isDeleted, 0) = 0
-      INNER JOIN difficulties d ON d.id = l.diffId
-      WHERE p.playerId = :playerId
-        AND IFNULL(p.isDeleted, 0) = 0
-        AND (:includeHidden = 1 OR IFNULL(p.isHidden, 0) = 0)
-    )
-    SELECT
-      diffId,
-      diffType,
-      COUNT(*) AS cnt,
-      COALESCE(SUM(CASE WHEN rn_level = 1 THEN 1 ELSE 0 END), 0) AS cntNoDupes,
-      COALESCE(SUM(CASE WHEN is_wf = 1 THEN 1 ELSE 0 END), 0) AS cntWf,
-      COALESCE(SUM(CASE WHEN is_wfpp = 1 THEN 1 ELSE 0 END), 0) AS cntWfpp
-    FROM ranked
-    GROUP BY diffId, diffType
-  `;
-
   const [mainRows, diffRows, sourceRows, playerRow, userRow] = await Promise.all([
     passesSequelize.query(mainSql, {
       replacements: {playerId, includeHidden},
       type: QueryTypes.SELECT,
     }) as Promise<Array<Record<string, unknown>>>,
-    passesSequelize.query(diffSql, {
+    passesSequelize.query(playerDifficultyCountsSql, {
       replacements: {playerId, includeHidden},
       type: QueryTypes.SELECT,
     }) as Promise<Array<Record<string, unknown>>>,

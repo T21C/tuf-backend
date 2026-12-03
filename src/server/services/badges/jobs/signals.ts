@@ -50,9 +50,11 @@ function signalToDirt(signal: BadgeSignal): BadgeDirtPatch {
 export async function enqueueBadgeDirt(patch: BadgeDirtPatch): Promise<void> {
   const sequelize = getSequelizeForModelGroup('badges');
   await sequelize.transaction(async (transaction) => {
+    // A running job already loaded its catalog. A partial rebuild may skip the affected owners.
     const blocking = await sequelize.query<{ id: number }>(
       `SELECT id FROM badge_jobs
-       WHERE scope = 'all' AND status IN ('pending', 'running')
+       WHERE scope = 'all' AND status = 'pending' AND processed = 0 AND definitionId IS NULL
+         AND ownerKind IS NULL AND ownerFrom IS NULL AND ownerTo IS NULL AND IFNULL(startFrom, 0) = 0
        LIMIT 1`,
       { transaction, type: QueryTypes.SELECT },
     );

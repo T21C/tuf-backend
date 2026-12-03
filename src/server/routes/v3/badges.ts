@@ -6,7 +6,9 @@ import {
   createAwardRequest,
   getOwnAwardRequest,
   listEvidencePasses,
+  parseDifficultyPage,
   readOwnerBadges,
+  readPlayerDifficultyLevels,
   saveOwnerEquips,
   updateOwnAwardRequest,
   withdrawOwnAwardRequest,
@@ -34,7 +36,7 @@ function sendAwardError(res: Response, error: unknown) {
 
 function ownerIdParam(raw: string | undefined): number | null {
   const id = Number(raw);
-  if (!Number.isInteger(id) || id <= 0) return null;
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
   return id;
 }
 
@@ -50,6 +52,17 @@ router.get('/players/:playerId', Auth.addUserToRequest(), async (req: Request, r
   }
   const canEquip = Number(req.user?.playerId) === playerId;
   res.json(await readOwnerBadges('player', playerId, canEquip));
+});
+
+router.get('/players/:playerId/difficulties/:difficultyId/levels', async (req: Request, res: Response) => {
+  const playerId = ownerIdParam(req.params.playerId);
+  const difficultyId = ownerIdParam(req.params.difficultyId);
+  const page = parseDifficultyPage(req.query);
+  if (!playerId || !difficultyId || !page) {
+    res.status(400).json({ error: 'Invalid player, difficulty, kind, offset, or limit' });
+    return;
+  }
+  res.json(await readPlayerDifficultyLevels(playerId, difficultyId, page));
 });
 
 router.put('/players/:playerId/equip', Auth.user(), async (req: Request, res: Response) => {
