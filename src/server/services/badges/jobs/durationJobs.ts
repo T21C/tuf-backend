@@ -3,6 +3,7 @@ import { getSequelizeForModelGroup } from '@/config/db.js';
 import { parseDefinitionBatch } from './definitionBatch.js';
 import { affectsDifficulty, changedBounds, durationChange, sparseDurationChange, type CoverageSibling, type DurationDefinition } from './durationChange.js';
 import type { SparseLevelColumns } from '@/externalServices/cdcService/levelCoverageColumns.js';
+import { sqlScriptLevel } from '../catalog/scriptLevel.js';
 
 /** CDC also sees chart-file syncs and bulk updates that bypass Sequelize hooks. */
 export async function enqueueDurationChange(
@@ -39,7 +40,7 @@ export async function enqueueDurationChange(
               peer.vfxSubgroup = subject.vfxSubgroup AS sameVfx
        FROM level_link_members subject
        JOIN level_link_members peer ON peer.groupId = subject.groupId AND peer.levelId <> subject.levelId
-       JOIN levels l ON l.id = peer.levelId AND l.isDeleted = 0 AND l.isHidden = 0
+       JOIN levels l ON l.id = peer.levelId AND ${sqlScriptLevel('l')}
        JOIN difficulties d ON d.id = l.diffId
        WHERE subject.levelId = :levelId`,
       { replacements: { levelId }, type: QueryTypes.SELECT },

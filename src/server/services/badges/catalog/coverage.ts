@@ -1,6 +1,7 @@
 import type { ChartFact } from '../engine/evaluate.js';
 import { emptyCatalog, loadScopedPasses, scopedChart, type PlayerRange, type ReadRows } from './scoped.js';
 import type { BadgeCatalog } from './load.js';
+import { sqlScriptLevel } from './scriptLevel.js';
 
 export type CatalogCoverageFilter = { labels: string[]; maxDurationMs: number };
 
@@ -11,7 +12,7 @@ type CoverageLevel = {
 
 const levelColumns = `l.id, d.name AS diffName, l.levelLengthInMs AS durationMs,
   m.groupId, m.chartSubgroup, m.vfxSubgroup`;
-const eligible = 'l.isDeleted = 0 AND l.isHidden = 0 AND l.levelLengthInMs > 0 AND l.levelLengthInMs < :maxDurationMs';
+const eligible = `${sqlScriptLevel('l')} AND l.levelLengthInMs > 0 AND l.levelLengthInMs < :maxDurationMs`;
 const coverageLevels = `
   WITH targets AS (
     SELECT ${levelColumns}

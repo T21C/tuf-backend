@@ -4,6 +4,7 @@ import type { BadgeDraft } from '../engine/params.js';
 import { throwIfBadgeCancelled } from '../jobs/cancelSignal.js';
 import type { BadgeCatalog } from './load.js';
 import { emptyCatalog, loadScopedPasses, scopedChart, type PlayerRange, type ReadRows } from './scoped.js';
+import { sqlScriptLevel } from './scriptLevel.js';
 
 export type CollectionScope = { references: boolean; curations: string[]; packs: number[]; readsClearRows: boolean };
 
@@ -57,7 +58,7 @@ export async function loadCollectionCatalog(
   const members = await read<Membership>(`
     SELECT m.*, d.name AS diffName, l.levelLengthInMs AS durationMs
     FROM (${sources.join('\nUNION ALL\n')}) m
-    JOIN levels l ON l.id = m.levelId AND l.isDeleted = 0 AND l.isHidden = 0
+    JOIN levels l ON l.id = m.levelId AND ${sqlScriptLevel('l')}
     JOIN difficulties d ON d.id = l.diffId`, { curations: scope.curations, packs: scope.packs });
   const charts = new Map<number, ChartFact>();
   for (const member of members) {

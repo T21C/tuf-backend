@@ -7,6 +7,7 @@ import type { BadgeSetValues, ChartFact, PassFact, WorldPass } from '../engine/e
 import { loadCoverageCatalog, type CatalogCoverageFilter } from './coverage.js';
 import { loadCollectionCatalog, type CollectionScope } from './collections.js';
 import type { PlayerRange } from './scoped.js';
+import { sqlScriptLevel } from './scriptLevel.js';
 
 type Sql = Record<string, unknown>;
 
@@ -62,7 +63,7 @@ export async function loadBadgeCatalog(options: {
       SELECT l.id, l.diffId, d.name AS diffName, l.songId, l.song, l.levelLengthInMs, l.clears
       FROM levels l
       INNER JOIN difficulties d ON d.id = l.diffId
-      WHERE l.isDeleted = 0 AND l.isHidden = 0
+      WHERE ${sqlScriptLevel('l')}
     `),
     rows<{ levelId: number; creatorId: number; role: string }>(`
       SELECT levelId, creatorId, role FROM level_credits WHERE role IN ('charter', 'vfxer')
@@ -84,8 +85,10 @@ export async function loadBadgeCatalog(options: {
       ORDER BY levelId, createdAt
     `),
     rows<{ packId: number; levelId: number }>(`
-      SELECT packId, levelId FROM level_pack_items
-      WHERE type = 'level' AND levelId IS NOT NULL
+      SELECT i.packId, i.levelId
+      FROM level_pack_items i
+      INNER JOIN levels l ON l.id = i.levelId AND ${sqlScriptLevel('l')}
+      WHERE i.type = 'level' AND i.levelId IS NOT NULL
     `),
     rows<{ name: string; kind: string; values: unknown }>('SELECT name, kind, `values` FROM badge_sets'),
   ]);
@@ -185,7 +188,7 @@ export async function loadBadgeCatalog(options: {
       j.lPerfect, j.lateSingle, j.lateDouble,
       d.name AS diffNowName, l.levelLengthInMs, s.diffId AS snapDiffId
     FROM passes p
-    INNER JOIN levels l ON l.id = p.levelId AND l.isDeleted = 0 AND l.isHidden = 0
+    INNER JOIN levels l ON l.id = p.levelId AND ${sqlScriptLevel('l')}
     INNER JOIN difficulties d ON d.id = l.diffId
     LEFT JOIN judgements j ON j.id = p.id
     LEFT JOIN pass_badge_snapshots s ON s.passId = p.id
