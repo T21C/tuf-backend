@@ -1,5 +1,6 @@
-import client, {tournamentIndexName} from '@/config/elasticsearch.js';
+import {tournamentIndexName} from '@/config/elasticsearch.js';
 import {logger} from '@/server/services/core/LoggerService.js';
+import {searchElasticPage} from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
 import {
   buildTournamentSearchQuery,
   buildTournamentSearchSort,
@@ -31,24 +32,17 @@ export async function searchTournaments(
   const sort = buildTournamentSearchSort();
 
   try {
-    const response = await client.search({
+    const page = await searchElasticPage({
+      label: 'tournaments',
       index: tournamentIndexName,
-      from: offset,
-      size: limit,
       query,
       sort,
-      _source: false,
-      track_total_hits: true,
+      from: offset,
+      size: limit,
+      source: false,
     });
-    const hits = Array.isArray(response.hits?.hits) ? response.hits.hits : [];
-    const totalRaw = response.hits?.total;
-    const total =
-      typeof totalRaw === 'number'
-        ? totalRaw
-        : typeof totalRaw?.value === 'number'
-          ? totalRaw.value
-          : hits.length;
-    const ids = hits
+    const total = page.total;
+    const ids = page.hits
       .map(hit => Number(hit._id))
       .filter(id => Number.isFinite(id) && id > 0);
     return {total, ids, offset, limit};

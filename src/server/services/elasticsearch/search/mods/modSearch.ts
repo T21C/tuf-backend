@@ -1,5 +1,6 @@
-import client, {modIndexName} from '@/config/elasticsearch.js';
+import {modIndexName} from '@/config/elasticsearch.js';
 import {logger} from '@/server/services/core/LoggerService.js';
+import {searchElasticPage} from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
 import {serializedModFromIndexSource} from '@/server/services/elasticsearch/indexing/modIndexDocument.js';
 import type {SerializedMod} from '@/server/services/mods/serializeMod.js';
 import {
@@ -40,19 +41,16 @@ export async function searchMods(options: ModSearchOptions = {}): Promise<ModSea
   const sort = buildModSearchSort(options.sort);
 
   try {
-    const response = await client.search({
+    const page = await searchElasticPage({
+      label: 'mods',
       index: modIndexName,
-      from: offset,
-      size: limit,
       query,
       sort,
-      track_total_hits: true,
+      from: offset,
+      size: limit,
     });
-    const hits = Array.isArray(response.hits?.hits) ? response.hits.hits : [];
-    const totalRaw = response.hits?.total;
-    const total =
-      typeof totalRaw === 'number' ? totalRaw : typeof totalRaw?.value === 'number' ? totalRaw.value : hits.length;
-    const mods = hits.map((hit) =>
+    const total = page.total;
+    const mods = page.hits.map((hit) =>
       serializedModFromIndexSource((hit._source || {}) as Record<string, unknown>, {
         includeHidden: options.includeHidden,
       }),

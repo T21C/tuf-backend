@@ -1,8 +1,14 @@
-import {Router, Request, Response} from 'express';
+import {Router, Request, Response, NextFunction} from 'express';
 import {ApiDoc} from '@/server/middleware/apiDoc.js';
 import {Auth} from '@/server/middleware/auth.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import {LevelRequestError} from '@/server/services/requests/levelRequestService.js';
+import {REPORT_EVIDENCE_MAX_FILES} from '@/misc/utils/data/levelRequestValidation.js';
+import {safeParseJSON} from '@/server/routes/v2/misc/form/shared/json.js';
+import {
+  reportEvidenceMultipart,
+  cleanupEvidenceTempfiles,
+} from '@/server/routes/v2/misc/form/shared/evidenceMultipart.js';
 import {
   createLevelRequest,
   getLevelRequestForViewer,
@@ -29,6 +35,56 @@ function viewer(req: Request) {
     playerId: user.playerId ?? null,
     permissionFlags: user.permissionFlags,
   };
+}
+
+function parseLevelRequestBody(req: Request): Record<string, unknown> {
+  if (req.is('multipart/form-data')) {
+    const parsed = safeParseJSON<Record<string, unknown>>(
+      req.body?.meta as string | object | null | undefined,
+    );
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new LevelRequestError(400, 'meta', 'Missing or invalid meta field');
+    }
+    return parsed;
+  }
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return {};
+  return body as Record<string, unknown>;
+}
+
+function uploadedEvidenceFiles(req: Request): Express.Multer.File[] {
+  return Array.isArray(req.files) ? req.files : [];
+}
+
+function reportEvidenceUpload(req: Request, res: Response, next: NextFunction): void {
+  if (!req.is('multipart/form-data')) {
+    next();
+    return;
+  }
+  reportEvidenceMultipart(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    void cleanupEvidenceTempfiles(uploadedEvidenceFiles(req));
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as {code: string}).code) : '';
+    if (code === 'LIMIT_FILE_SIZE') {
+      sendError(res, new LevelRequestError(400, 'evidence_size', 'Each evidence image must be under 10 MB', {maxMb: 10}), 'Failed to upload evidence');
+      return;
+    }
+    if (code === 'LIMIT_FILE_COUNT' || code === 'LIMIT_UNEXPECTED_FILE') {
+      sendError(res, new LevelRequestError(
+        400,
+        'evidence_max',
+        `You can attach up to ${REPORT_EVIDENCE_MAX_FILES} images`,
+        {max: REPORT_EVIDENCE_MAX_FILES},
+      ), 'Failed to upload evidence');
+      return;
+    }
+    const message = err instanceof Error ? err.message : 'Evidence upload failed';
+    const isType = /invalid file type/i.test(message);
+    sendError(res, new LevelRequestError(400, isType ? 'evidence_type' : 'evidence', message), 'Failed to upload evidence');
+  });
 }
 
 function sendError(res: Response, error: unknown, fallback: string) {
@@ -136,6 +192,7 @@ router.get(
 router.post(
   '/level/:levelId([0-9]+)',
   Auth.verified(),
+  reportEvidenceUpload,
   ApiDoc({
     operationId: 'createLevelRequest',
     summary: 'Submit a level request',
@@ -144,13 +201,21 @@ router.post(
     responses: {201: {description: 'Created request'}},
   }),
   async (req: Request, res: Response) => {
+    const evidenceFiles = uploadedEvidenceFiles(req);
     try {
       const user = viewer(req);
       if (!user) return res.status(401).json({error: 'Authentication required'});
-      const result = await createLevelRequest(user, Number(req.params.levelId), req.body || {});
+      const result = await createLevelRequest(
+        user,
+        Number(req.params.levelId),
+        parseLevelRequestBody(req),
+        evidenceFiles,
+      );
       return res.status(201).json(result);
     } catch (error) {
       return sendError(res, error, 'Failed to create request');
+    } finally {
+      await cleanupEvidenceTempfiles(evidenceFiles);
     }
   },
 );
@@ -158,6 +223,7 @@ router.post(
 router.patch(
   '/:id([0-9]+)',
   Auth.verified(),
+  reportEvidenceUpload,
   ApiDoc({
     operationId: 'updateOwnLevelRequest',
     summary: 'Edit a pending level request',
@@ -166,13 +232,21 @@ router.patch(
     responses: {200: {description: 'Updated request'}},
   }),
   async (req: Request, res: Response) => {
+    const evidenceFiles = uploadedEvidenceFiles(req);
     try {
       const user = viewer(req);
       if (!user) return res.status(401).json({error: 'Authentication required'});
-      const result = await updateOwnLevelRequest(user, Number(req.params.id), req.body || {});
+      const result = await updateOwnLevelRequest(
+        user,
+        Number(req.params.id),
+        parseLevelRequestBody(req),
+        evidenceFiles,
+      );
       return res.json(result);
     } catch (error) {
       return sendError(res, error, 'Failed to update request');
+    } finally {
+      await cleanupEvidenceTempfiles(evidenceFiles);
     }
   },
 );

@@ -1,5 +1,7 @@
 import client, { playerIndexName } from '@/config/elasticsearch.js';
 import { logger } from '@/server/services/core/LoggerService.js';
+import { searchElasticPage } from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
+import { exceedsMaxResultWindow } from '@/server/services/elasticsearch/search/tools/resultWindow.js';
 import { continentCountries } from '@/server/services/elasticsearch/search/players/countryFilter.js';
 import { applyIdsFilter, rangeOnField, termField, termsField } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/esQueryPrimitives.js';
 import {
@@ -209,7 +211,6 @@ function buildTextShould(text: string): any[] {
   ];
 }
 
-const ES_MAX_RESULT_WINDOW = 10000;
 const RANK_WINDOW_CACHE_TTL_MS = 15_000;
 
 type RankWindowCacheEntry = {expiresAt: number; value: RankedScoreWindow};
@@ -259,7 +260,8 @@ async function countLeaderboardRankPopulation(): Promise<number> {
 async function rankedScoreAtPosition(position: number, population: number): Promise<number | null> {
   if (position < 1 || position > population) return null;
 
-  if (position <= ES_MAX_RESULT_WINDOW) {
+  // One document at this rank. Past the result window, counting is cheaper than walking the prefix.
+  if (!exceedsMaxResultWindow(position - 1, 1)) {
     const response = await client.search({
       index: playerIndexName,
       query: leaderboardRankQuery(),
@@ -504,23 +506,17 @@ export async function searchPlayers(options: PlayerSearchOptions): Promise<Playe
       return {hits: [], total: 0, offset, limit};
     }
 
-    const response = await client.search({
+    const page = await searchElasticPage({
+      label: 'players',
       index: playerIndexName,
       query: prepared.query,
       sort: prepared.sort,
       from: offset,
       size: limit,
-      track_total_hits: true,
     });
 
-    const hits = response.hits.hits.map((h) => h._source as any);
-    const total = response.hits.total
-      ? typeof response.hits.total === 'number'
-        ? response.hits.total
-        : response.hits.total.value
-      : 0;
-
-    return { hits, total, offset, limit };
+    const hits = page.hits.map((h) => h._source as any);
+    return { hits, total: page.total, offset, limit };
   } catch (error) {
     logger.error('Error searching players:', error);
     throw error;

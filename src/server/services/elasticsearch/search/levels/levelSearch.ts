@@ -33,8 +33,7 @@ import { curationQueueMustClauses } from '@/server/services/elasticsearch/search
 import { parseCurationFlow } from '@/misc/utils/data/curationFlow.js';
 import { buildFieldSearchQuery } from '@/server/services/elasticsearch/search/levels/levelFieldQuery.js';
 import { specLevelCreditsByCreatorId } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/esQuerySpecs.js';
-import { shouldUseRegularSearch, optimizeQueryForScroll } from '@/server/services/elasticsearch/search/tools/scrollHelpers.js';
-import { fetchDeepSearchPage } from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
+import { searchElasticPage } from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
 import {
   getSeededRandomSortOptions,
   isRandomSortParam,
@@ -43,8 +42,6 @@ import {
 } from '@/server/services/elasticsearch/search/tools/seededRandomSort.js';
 import Difficulty from '@/models/levels/Difficulty.js';
 import { Op } from 'sequelize';
-import type { estypes } from '@elastic/elasticsearch';
-import LevelSearchView from '@/models/levels/LevelSearchView.js';
 
 export async function searchLevels(query: string, filters: any = {}, isSuperAdmin = false): Promise<{ hits: any[], total: number }> {
   try {
@@ -270,45 +267,33 @@ export async function searchLevels(query: string, filters: any = {}, isSuperAdmi
 
     // Validate and limit offset to prevent integer overflow
     const maxOffset = 2147483647; // Maximum 32-bit integer
-    const maxResultWindow = 10000; // Elasticsearch's default max_result_window
     const offset = Math.min(Math.max(0, Number(filters.offset) || 0), maxOffset);
     const limit = Math.min(100, Math.max(1, Number(filters.limit) || 30));
-
-    // If we need to access results beyond maxResultWindow, use scroll API
-    if (offset + limit > maxResultWindow) {
-      return searchLevelsWithScroll(searchQuery, filters.sort, offset, limit);
-    }
-
-    // Regular search for results within maxResultWindow
-    const response = await client.search({
+    const sort = await getLevelSortOptions(filters.sort);
+    const { hits: windowHits, total } = await searchElasticPage({
+      label: 'levels',
       index: levelIndexName,
       query: searchQuery,
-      sort: await getLevelSortOptions(filters.sort),
+      sort,
       from: offset,
       size: limit,
-      track_total_hits: true,
-      track_scores: true,
-    }) as estypes.SearchResponse<LevelSearchView>;
-
-    let diffs: Difficulty[] = [];
-    if (response.hits.hits.length > 0) {
-    diffs = await Difficulty.findAll({
-      where: {
-        id: { [Op.in]: response.hits.hits.map((hit) => hit._source!.diffId) }
-      }
+      trackScores: true,
     });
+
+    const sources = windowHits.map((hit) => hit._source as Record<string, any>);
+    let diffs: Difficulty[] = [];
+    if (sources.length > 0) {
+      diffs = await Difficulty.findAll({
+        where: {
+          id: { [Op.in]: sources.map((source) => source.diffId) },
+        },
+      });
     }
 
     // Convert PUA characters back to original special characters in the results
-    const hits = response.hits.hits.map(hit => {
-      const source = hit._source as Record<string, any>;
-      return convertLevelSearchHit(source, diffs);
-    });
+    const hits = sources.map((source) => convertLevelSearchHit(source, diffs));
 
-    return {
-      hits,
-      total: response.hits.total ? (typeof response.hits.total === 'number' ? response.hits.total : response.hits.total.value) : 0
-    };
+    return { hits, total };
   } catch (error) {
     logger.error('Error searching levels:', error);
     throw error;
@@ -470,92 +455,6 @@ export async function searchCurationQueueLevelIds(
       .filter((id) => Number.isFinite(id) && id > 0);
   } catch (error) {
     logger.error('Error in searchCurationQueueLevelIds:', error);
-    throw error;
-  }
-}
-
-async function searchLevelsWithScroll(
-  searchQuery: any,
-  sort: string | undefined,
-  offset: number,
-  limit: number
-): Promise<{ hits: any[], total: number }> {
-  try {
-    // Get sort options
-    const sortOptions = await getLevelSortOptions(sort);
-
-    // Check if we should use regular search instead of scroll
-    if (shouldUseRegularSearch(sortOptions)) {
-      logger.warn('Using regular search instead of scroll due to sort type');
-      return searchLevelsWithRegularSearch(searchQuery, sortOptions, offset, limit);
-    }
-
-    const query = optimizeQueryForScroll(searchQuery);
-    const { hits: windowHits, total } = await fetchDeepSearchPage({
-      label: 'levels',
-      index: levelIndexName,
-      query,
-      sort: sortOptions,
-      offset,
-      limit,
-      trackScores: true,
-    });
-    const sources = windowHits.map((hit) => hit._source as Record<string, any>);
-
-    let diffs: Difficulty[] = [];
-    if (sources.length > 0) {
-      diffs = await Difficulty.findAll({
-        where: {
-          id: { [Op.in]: sources.map((s) => s.diffId) },
-        },
-      });
-    }
-
-    const convertedHits = sources.map((source) => convertLevelSearchHit(source, diffs));
-
-    return { hits: convertedHits, total };
-  } catch (error) {
-    logger.error('Error in scroll search:', error);
-    throw error;
-  }
-}
-
-async function searchLevelsWithRegularSearch(
-  searchQuery: any,
-  sortOptions: any[],
-  offset: number,
-  limit: number
-): Promise<{ hits: any[], total: number }> {
-  try {
-    const response = await client.search({
-      index: levelIndexName,
-      query: searchQuery,
-      sort: sortOptions,
-      from: offset,
-      size: limit,
-      track_total_hits: true,
-    }) as estypes.SearchResponse<LevelSearchView>;
-
-    let diffs: Difficulty[] = [];
-    if (response.hits.hits.length > 0) {
-      diffs = await Difficulty.findAll({
-        where: {
-          id: { [Op.in]: response.hits.hits.map((hit) => hit._source!.diffId) },
-        },
-      });
-    }
-
-    const hits = response.hits.hits.map((hit) => {
-      const source = hit._source as Record<string, any>;
-      return convertLevelSearchHit(source, diffs);
-    });
-
-    return {
-      hits,
-      total: response.hits.total ? (typeof response.hits.total === 'number' ? response.hits.total : response.hits.total.value) : 0
-    };
-  } catch (error) {
-    logger.error('Error in regular search:', error);
     throw error;
   }
 }
