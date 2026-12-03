@@ -49,9 +49,10 @@ test('public per-player pages match tier history, quantum rollups and actual ear
     INSERT INTO judgements VALUES (114,5,40,5,0,0,0,0);
     INSERT INTO pass_badge_snapshots VALUES(106,6),(107,6),(116,3);
     INSERT INTO level_rerate_histories VALUES (1,14,'2022-01-01',4,5),(2,15,'2020-01-01',5,8),(3,15,'2022-01-01',8,5);
-    INSERT INTO badge_definitions VALUES (35,'player',1,'wf-uq0'),(36,'player',0,'wf-uq1'),(37,'player',1,'wf-qq');
+    INSERT INTO badge_definitions VALUES (35,'player',1,'wf-uq0'),(36,'player',0,'wf-uq1'),(37,'player',1,'wf-qq'),
+      (38,'player',1,'pp-uq0');
     INSERT INTO badge_states VALUES (35,'player',42,1,'[105,109,110,111,112,113]'),
-      (36,'player',42,1,'[101]'),(37,'player',42,0,'[101]');
+      (36,'player',42,1,'[101]'),(37,'player',42,0,'[101]'),(38,'player',42,1,'[101]');
   `);
   const plans: string[] = [];
   const read = async <T>(sql: string, replacements: Record<string, unknown>) => {
@@ -78,12 +79,13 @@ test('public per-player pages match tier history, quantum rollups and actual ear
   assert.deepEqual(await load(1, 'clear', 1, 1), { total: 2, levels: [{ id: 22, song: 'M', artist: 'm' }] });
   assert.deepEqual(await load(1, 'clear', 12), { total: 2, levels: [] });
   assert.deepEqual(await ids(3, 'clear'), [10, 11, 13]); // Existing WF counts replace ordinary clears on the tier.
-  assert.deepEqual(await ids(3, 'wf'), [10, 13, 24]); // Historical quantum WF and only 1x.
-  assert.deepEqual(await ids(3, 'pp'), [13, 24]); // Current G5 PP is not automatically a GQ1 PP.
+  assert.deepEqual(await ids(3, 'wf'), [10, 13]); // Includes firsts still on the quantum tier.
+  assert.deepEqual(await ids(3, 'pp'), [10]); // Same 1x WF and PP, currently rated G5–G8.
   assert.deepEqual(await ids(7, 'clear'), [23]); // No WFs: use the tier's own clear.
   assert.deepEqual(await ids(4, 'clear'), [14, 16]);
   assert.deepEqual(await ids(4, 'wf'), [14]);
-  assert.deepEqual(await ids(7, 'wf'), [13]); // Awarded proof outside history; hidden, deleted and foreign proofs excluded.
+  assert.deepEqual(await ids(7, 'wf'), []);
+  assert.deepEqual(await ids(7, 'pp'), []); // Stale proof cannot keep a chart on the old quantum tier.
   assert.deepEqual(await ids(9, 'wf'), []); // Disabled definition.
   assert.deepEqual(await ids(4, 'pp'), [14]); // Earlier than the first rerate.
   assert.deepEqual(await ids(8, 'pp'), [15]); // Between two rerates: history wins over the Qq snapshot.
@@ -110,4 +112,16 @@ test('public per-player pages match tier history, quantum rollups and actual ear
   assert.equal(summary.find(row => row.diffId === 1)?.cntWf, 1);
   const quantumTotal = summary.filter(row => [1, 2, 3].includes(row.diffId)).reduce((sum, row) => sum + row.cntWf, 0);
   assert.equal(quantumTotal, (await load(3, 'clear')).total);
+  db.exec(`
+    INSERT INTO difficulties VALUES (11,'GQ0 (G1~G4)','SPECIAL'),(12,'G6','PGU'),(13,'U20','PGU'),(14,'UQ4','SPECIAL');
+    INSERT INTO levels(id,diffId,song,artist) VALUES (100,12,'Rerated','x'),(101,12,'Separate clears','y');
+    INSERT INTO passes(id,levelId,playerId,isWorldsFirst,speed,accuracy) VALUES
+      (200,100,42,1,1,1),(201,101,42,1,1,0.9),(202,101,42,0,1,1);
+    INSERT INTO pass_badge_snapshots VALUES (200,11);
+  `);
+  assert.deepEqual(await ids(11, 'pp'), []);
+  assert.deepEqual(await ids(3, 'pp'), [10, 100]);
+  db.exec('UPDATE levels SET diffId=13 WHERE id=100');
+  assert.deepEqual(await ids(3, 'pp'), [10]);
+  assert.deepEqual(await ids(14, 'pp'), [100]);
 });

@@ -40,6 +40,6 @@ export function registerBadgeHooks(): void {
   LevelPackItem.addHook('afterUpdate', onPack);
 
   LevelRerateHistory.addHook('afterCreate', (row: LevelRerateHistory, options: unknown) => {
-    if (row.levelId) signalBadgeDirt({ catalog: true }, transactionOf(options));
+    if (row.levelId) signalBadgeDirt({ catalog: true, levels: [Number(row.levelId)] }, transactionOf(options));
   });
 }

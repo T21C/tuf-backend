@@ -42,6 +42,20 @@ test('maxCount tags ownerPass', () => {
   assert.equal(tags.has('chartWorld'), false);
 });
 
+test('rerates and reassigned firsts revisit the players on the changed chart', () => {
+  const byCurrentRank = def({ params: { expression:
+    'count(clears.filter(c => c.purePerfect && c.worldsFirst && (c.difficulty == "G5" || c.difficulty == "G6")))',
+  } });
+  assert.equal(defMatchesSlice(byCurrentRank, 'level'), true);
+  assert.equal(defMatchesSlice(byCurrentRank, 'hotPlayer'), true);
+  assert.equal(defMatchesSlice(byCurrentRank, 'catalog'), false);
+  assert.equal(needsWorld(byCurrentRank), false);
+  for (const field of ['worldsFirst', 'difficulty']) {
+    assert.equal(defMatchesSlice(def({ params: { expression: `count(clears.filter(c => c.${field}))` } }), 'level'), true);
+  }
+  assert.equal(defMatchesSlice(def({ params: { expression: 'count(clears.filter(c => c.purePerfect))' } }), 'level'), false);
+});
+
 test('pack() tags pack', () => {
   const tags = badgeInterests(def({ params: { expression: 'curve(count(pack()), 1, 1)', packId: 3 } }));
   assert.equal(tags.has('pack'), true);

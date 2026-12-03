@@ -71,10 +71,12 @@ export function parseValueExpr(input: string | null | undefined): { ok: true; as
   return parsed;
 }
 
-export function valueExprNames(ast: Ast): Set<string> {
+export function valueExprNames(ast: Ast, members?: Set<string>): Set<string> {
   const names = new Set<string>();
   visit(ast, new Set(), (node, bound) => {
     if (node.k === 'name' && !bound.has(node.name)) names.add(node.name);
+    if (members && node.k === 'member') members.add(node.name);
+    if (members && node.k === 'index' && node.key.k === 'str') members.add(node.key.v);
   });
   return names;
 }

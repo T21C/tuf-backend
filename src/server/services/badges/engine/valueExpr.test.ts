@@ -3,6 +3,7 @@ import test from 'node:test';
 import { evaluateBadge, type ChartFact, type OwnerInput, type PassFact, type WorldPass } from './evaluate.js';
 import { planCollectionExpression } from './collectionExpr.js';
 import { emptyJudgements } from './judgement.js';
+import { applyGrant } from './grant.js';
 import { normalizeDefinition } from './params.js';
 import { parseValueExpr } from './valueExpr.js';
 import { boundedCoverageScope, computeRollups, planValueSource, unionDemands } from './planExpr.js';
@@ -461,6 +462,37 @@ test('count distinct identity arrows lower to the same rollup as a field name', 
   assert.equal(arrowPlan?.pure, true);
   assert.equal(fieldPlan?.pure, true);
   assert.equal(arrowPlan?.demands[0]?.key, fieldPlan?.demands[0]?.key);
+});
+
+test('quantum PP moves a live award with the chart and requires one first, perfect clear', () => {
+  const badge = (condition: string) => valueBadge(
+    `curve(count(distinct(clears.filter(clear => (clear.purePerfect == true && ${condition})), clear => clear.identity)), 1, 100000)`,
+    { identity: 'chartSubgroup', grant: 'live' },
+  );
+  const ranked = (ranks: string[]) => badge(
+    `clear.worldsFirst == true && (${ranks.map(rank => `clear.difficulty == "${rank}"`).join(' || ')})`,
+  );
+  const oldRule = badge('clear.difficultyAt == "GQ0"');
+  const gq0 = ranked(['G1', 'G2', 'G3', 'G4']);
+  const gq1 = ranked(['G5', 'G6', 'G7', 'G8']);
+  const first = pass({ id: 1, levelId: 100, difficultyAtName: 'GQ0', difficultyNowName: 'G6', isWorldsFirst: true, accuracy: 1 });
+  const input = owner({ charts: [chart(100, 'G6')], passes: [first] });
+  const grant = (rule: typeof gq0, previous: ReturnType<typeof applyGrant> | null) => applyGrant({
+    grant: rule.grant, labels: rule.tierLabels, previous, next: evaluateBadge(rule, input), replace: false, now: '2026-12-03',
+  });
+  const old = grant(oldRule, null);
+  assert.equal(old.tier, 1);
+  const revoked = grant(gq0, old);
+  assert.equal(revoked.tier, 0);
+  assert.deepEqual(revoked.provingPassIds, []);
+  const earned = grant(gq1, null);
+  assert.equal(earned.tier, 1);
+  assert.deepEqual(earned.provingPassIds, [1]);
+
+  input.passes = [{ ...first, accuracy: 0.99 }, { ...first, id: 2, isWorldsFirst: false, isWorldsFirstPP: true }];
+  assert.equal(grant(gq1, earned).tier, 0);
+  input.passes = [{ ...first, speed: 1.2 }];
+  assert.equal(grant(gq1, null).tier, 0);
 });
 
 test('blocks counts owner clears and treats empty id ranges as complete', () => {

@@ -62,24 +62,24 @@ export async function readDifficultyLevels(
   const quantum = /^([gu])q([0-4])$/.exec(token);
   const special = ['impossible', 'censored', 'qq'].includes(token);
   const { kind, offset, limit } = page;
-  const historical = special || Boolean(quantum && kind !== 'clear');
   const replacements: Record<string, unknown> = { playerId, difficultyId, offset, limit, ppThreshold: 1 - 1e-9 };
   const joins: string[] = [];
-  if (historical) joins.push('LEFT JOIN pass_badge_snapshots s ON s.passId = p.id');
+  if (special) joins.push('LEFT JOIN pass_badge_snapshots s ON s.passId = p.id');
   if (kind === 'pp') joins.push('LEFT JOIN judgements j ON j.id = p.id');
 
   const current = 'l.diffId = :difficultyId';
   const conditions: string[] = [];
-  if (historical) conditions.push(`${historicalDifficulty} = :difficultyId`);
-  if (!historical || kind === 'clear') conditions.push(current);
-  if (quantum && kind !== 'pp') {
+  if (special) conditions.push(`${historicalDifficulty} = :difficultyId`);
+  if (quantum) {
     const first = Number(quantum[2]) * 4 + 1;
     replacements.ratedNames = Array.from({ length: 4 }, (_, i) => quantum[1].toUpperCase() + (first + i));
     joins.push('JOIN difficulties d ON d.id = l.diffId');
     conditions.push('UPPER(d.name) IN (:ratedNames)');
-    if (kind === 'wf') conditions.push(current);
+    if (kind !== 'pp') conditions.push(current);
+  } else if (!special || kind === 'clear') {
+    conditions.push(current);
   }
-  if (historical && kind !== 'clear') {
+  if (special && kind !== 'clear') {
     // A stored proof can still identify a qualifying public clear after the catalog changes.
     const states = await read<{ provingPassIds: unknown }>(`
       SELECT b.provingPassIds FROM badge_states b
@@ -94,7 +94,9 @@ export async function readDifficultyLevels(
   }
 
   const quantumClear = quantum && kind === 'clear';
-  const merit = kind === 'pp' ? purePerfect : kind === 'wf' ? 'p.isWorldsFirst = 1 AND p.speed = 1' : '1=1';
+  const merit: string[] = [];
+  if (kind === 'pp') merit.push(purePerfect);
+  if (kind === 'wf' || (quantum && kind === 'pp')) merit.push('p.isWorldsFirst = 1 AND p.speed = 1');
   // A quantum cell shows WFs on its four ranks and the still-unrated tier if any exist.
   // Without any WFs it retains ordinary clears on its own difficulty, just like the profile header.
   const scope = quantumClear ? `WHERE CASE WHEN EXISTS (SELECT 1 FROM candidates WHERE wf = 1)
@@ -104,7 +106,7 @@ export async function readDifficultyLevels(
       SELECT l.id, l.song, l.artist${quantumClear ? ', l.diffId, p.isWorldsFirst AS wf' : ''}
       FROM passes p JOIN levels l ON l.id = p.levelId
       ${joins.join('\n')}
-      WHERE ${visiblePlayerPass} AND (${merit}) AND (${conditions.join(' OR ')})
+      WHERE ${[visiblePlayerPass, ...merit].join(' AND ')} AND (${conditions.join(' OR ')})
     ), matching_levels AS (SELECT DISTINCT id, song, artist FROM candidates ${scope}),
     level_page AS (SELECT * FROM matching_levels ORDER BY id LIMIT :limit OFFSET :offset)
     SELECT level_page.id, level_page.song, level_page.artist, tally.total

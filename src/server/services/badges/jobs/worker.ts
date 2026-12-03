@@ -488,7 +488,7 @@ function uniquePositive(ids: number[]): number[] {
 async function ownersForDirty(dirt: BadgeDirt, definitions: BadgeDraft[], catalog: BadgeCatalog): Promise<OwnerWork[]> {
   const hotPlayerDefs = definitions.filter((def) => defMatchesSlice(def, 'hotPlayer'));
   const hotCreatorDefs = definitions.filter((def) => defMatchesSlice(def, 'hotCreator'));
-  const worldDefs = definitions.filter((def) => defMatchesSlice(def, 'chartWorld'));
+  const levelDefs = definitions.filter((def) => defMatchesSlice(def, 'level'));
   const catalogDefs = definitions.filter((def) => defMatchesSlice(def, 'catalog'));
   const packDefs = definitions.filter((def) => {
     if (!defMatchesSlice(def, 'pack')) return false;
@@ -503,24 +503,24 @@ async function ownersForDirty(dirt: BadgeDirt, definitions: BadgeDraft[], catalo
   for (const id of dirt.creators) {
     if (hotCreatorDefs.length) owners.push({ audience: 'creator', id, defs: hotCreatorDefs });
   }
-  if (dirt.levels.length && worldDefs.length) {
+  if (dirt.levels.length && levelDefs.length) {
     const playerIds = new Set(await playerIdsForLevels(dirt.levels));
     for (const pass of catalog.passes) {
       if (dirt.levels.includes(pass.levelId)) playerIds.add(pass.playerId);
     }
-    const playerWorldDefs = worldDefs.filter((def) => def.audience === 'player');
+    const playerLevelDefs = levelDefs.filter((def) => def.audience === 'player');
     for (const id of playerIds) {
-      if (playerWorldDefs.length) owners.push({ audience: 'player', id, defs: playerWorldDefs });
+      if (playerLevelDefs.length) owners.push({ audience: 'player', id, defs: playerLevelDefs });
     }
-    const creatorWorldDefs = worldDefs.filter((def) => def.audience === 'creator');
-    if (creatorWorldDefs.length) {
+    const creatorLevelDefs = levelDefs.filter((def) => def.audience === 'creator');
+    if (creatorLevelDefs.length) {
       const creatorIds = new Set<number>();
       for (const levelId of dirt.levels) {
         const chart = catalog.charts.find((item) => item.id === levelId);
         for (const id of chart?.charterIds ?? []) creatorIds.add(id);
         for (const id of chart?.vfxerIds ?? []) creatorIds.add(id);
       }
-      for (const id of creatorIds) owners.push({ audience: 'creator', id, defs: creatorWorldDefs });
+      for (const id of creatorIds) owners.push({ audience: 'creator', id, defs: creatorLevelDefs });
     }
   }
   if (dirt.packs.length && packDefs.length) {
