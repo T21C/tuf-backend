@@ -1,9 +1,9 @@
 import { throwIfBadgeCancelled } from '../jobs/cancelSignal.js';
+import { chartsById } from './chartIndex.js';
 import {
+  cachedOwnerDifficultyCounts,
   catalogDifficultyCoverage,
-  identitiesFromPasses,
   lookupDifficultyCount,
-  ownerDifficultyCounts,
   type OwnerDifficultyCounts,
 } from './difficultyCoverage.js';
 import { chaseProgress, type ChaseProgress } from './chase.js';
@@ -17,6 +17,7 @@ import {
   perfectCount,
 } from './judgement.js';
 import type { ChartFact, PassFact } from './evaluate.js';
+import type { BadgeDraft } from './params.js';
 import { parseValueExpr, type Ast } from './valueExpr.js';
 
 export type RowPred =
@@ -30,7 +31,7 @@ export type RowPred =
   | { k: 'not'; x: RowPred };
 
 export type RollupDemand =
-  | { kind: 'coverage'; key: string; label: string; identityMode: IdentityMode }
+  | { kind: 'coverage'; key: string; label: string; identityMode: IdentityMode; maxDurationMs?: number }
   | { kind: 'chase'; key: string; exclude: string[] }
   | { kind: 'count'; key: string; pred: RowPred; distinct?: string; identityMode: IdentityMode }
   | { kind: 'maxCount'; key: string; pred: RowPred; field: string; identityMode: IdentityMode }
@@ -243,9 +244,9 @@ function demandKey(parts: unknown): string {
   return JSON.stringify(parts);
 }
 
-function coverageDemand(label: string, identityMode: IdentityMode): RollupDemand {
-  const key = demandKey({ kind: 'coverage', label, identityMode });
-  return { kind: 'coverage', key, label, identityMode };
+function coverageDemand(label: string, identityMode: IdentityMode, maxDurationMs?: number): RollupDemand {
+  const key = demandKey({ kind: 'coverage', label, identityMode, maxDurationMs });
+  return { kind: 'coverage', key, label, identityMode, maxDurationMs };
 }
 
 function countDemand(pred: RowPred, identityMode: IdentityMode, distinct?: string): RollupDemand {
@@ -387,8 +388,10 @@ function lower(ast: Ast, identityMode: IdentityMode): Lowered {
     return { node: { type: 'member', a: inner.node, name: ast.name }, demands: inner.demands };
   }
   const call = callOf(ast);
-  if (call?.name === 'difficulty' && call.args.length === 1 && call.args[0].k === 'str') {
-    const demand = coverageDemand(call.args[0].v, identityMode);
+  if (call?.name === 'difficulty' && call.args[0]?.k === 'str'
+    && (call.args.length === 1 || (call.args.length === 2 && call.args[1].k === 'num'))) {
+    const limit = call.args[1];
+    const demand = coverageDemand(call.args[0].v, identityMode, limit?.k === 'num' ? limit.v : undefined);
     return { node: { type: 'slot', key: demand.key, as: 'coverage' }, demands: [demand] };
   }
   if (call?.name === 'chase' && call.args.every((arg) => arg.k === 'str')) {
@@ -608,9 +611,31 @@ export function unionDemands(plans: Array<ValuePlan | null | undefined>): Rollup
   return mergeDemands(plans.map((plan) => plan?.demands ?? []));
 }
 
+/** Only narrow the database read if these facts suffice for every definition in the job. */
+export function boundedCoverageScope(definitions: BadgeDraft[]): { labels: string[]; maxDurationMs: number } | undefined {
+  const labels = new Set<string>();
+  let limit: number | undefined;
+  for (const def of definitions) {
+    if (def.reducer !== 'value' || def.audience !== 'player'
+      || (def.identity !== 'level' && def.identity !== 'chartSubgroup')) return undefined;
+    const plan = planValueSource(def.params.expression || '', def.identity);
+    if (!plan?.pure || !plan.demands.length) return undefined;
+    for (const demand of plan.demands) {
+      if (demand.kind !== 'coverage' || demand.maxDurationMs === undefined) return undefined;
+      if (limit !== undefined && demand.maxDurationMs !== limit) return undefined;
+      limit = demand.maxDurationMs;
+      labels.add(demand.label);
+    }
+  }
+  return limit === undefined ? undefined : { labels: [...labels], maxDurationMs: limit };
+}
+
 export function planSummary(plan: ValuePlan): { pure: boolean; ops: string[] } {
   const ops = plan.demands.map((demand) => {
-    if (demand.kind === 'coverage') return `coverage(${JSON.stringify(demand.label)})`;
+    if (demand.kind === 'coverage') {
+      const limit = demand.maxDurationMs === undefined ? '' : `, < ${demand.maxDurationMs} ms`;
+      return `coverage(${JSON.stringify(demand.label)}${limit})`;
+    }
     if (demand.kind === 'chase') return `chase(${demand.exclude.map((name) => JSON.stringify(name)).join(',')})`;
     if (demand.kind === 'count') return demand.distinct ? `count(distinct ${demand.distinct})` : 'count';
     if (demand.kind === 'maxCount') return `maxCount(${demand.field})`;
@@ -628,9 +653,8 @@ function passField(
   ctx: RollupContext,
   mode: IdentityMode,
   field: string,
-  chart?: ChartFact,
+  chart: ChartFact | undefined,
 ): string | number | boolean | null {
-  const resolved = chart ?? ctx.charts.find((item) => item.id === pass.levelId);
   const sheet = pass.judgements;
   const pure = pass.accuracy != null && pass.accuracy >= 1 - 1e-9;
   const when = pass.uploadTimeKnown && pass.vidUploadTime ? new Date(pass.vidUploadTime) : null;
@@ -646,8 +670,8 @@ function passField(
     case 'difficultyAt': return pass.difficultyAtName;
     case 'family': return difficultyFamily(pass.difficultyNowName);
     case 'familyAt': return difficultyFamily(pass.difficultyAtName);
-    case 'songId': return resolved?.songId ?? null;
-    case 'durationMs': return pass.durationMs ?? resolved?.durationMs ?? null;
+    case 'songId': return chart?.songId ?? null;
+    case 'durationMs': return pass.durationMs ?? chart?.durationMs ?? null;
     case 'worldsFirst': return Boolean(pass.isWorldsFirst && Number(pass.speed) === 1);
     case 'isWorldsFirst': return Boolean(pass.isWorldsFirst);
     case 'worldsFirstPP': return pass.isWorldsFirstPP;
@@ -656,11 +680,11 @@ function passField(
     case 'month': return when ? when.getUTCMonth() + 1 : null;
     case 'day': return when ? when.getUTCDate() : null;
     case 'uploadMs': return when ? when.getTime() : null;
-    case 'charterCount': return resolved?.charterIds.length ?? 0;
-    case 'vfxerCount': return resolved?.vfxerIds.length ?? 0;
-    case 'reference': return Boolean(resolved?.isReference);
-    case 'ownerIsCharter': return Boolean(resolved?.charterIds.includes(ctx.ownerId));
-    case 'ownerIsVfxer': return Boolean(resolved?.vfxerIds.includes(ctx.ownerId));
+    case 'charterCount': return chart?.charterIds.length ?? 0;
+    case 'vfxerCount': return chart?.vfxerIds.length ?? 0;
+    case 'reference': return Boolean(chart?.isReference);
+    case 'ownerIsCharter': return Boolean(chart?.charterIds.includes(ctx.ownerId));
+    case 'ownerIsVfxer': return Boolean(chart?.vfxerIds.includes(ctx.ownerId));
     case 'purePerfect': return pass.ancient ? false : pure;
     case 'ppMinusOne': return pass.ancient ? false : isPpMinusOne(sheet, pass.isXPerfectMode);
     case 'noMisses': return pass.ancient ? false : sheet.earlyDouble === 0 && judgementTotal(sheet) > 0;
@@ -679,7 +703,7 @@ function sameAtom(left: unknown, right: string | number | boolean): boolean {
   return String(left) === String(right);
 }
 
-function matchPred(pred: RowPred, pass: PassFact, ctx: RollupContext, mode: IdentityMode, chart?: ChartFact): boolean {
+function matchPred(pred: RowPred, pass: PassFact, ctx: RollupContext, mode: IdentityMode, chart: ChartFact | undefined): boolean {
   switch (pred.k) {
     case 'all':
       return true;
@@ -714,9 +738,9 @@ export function computeRollups(ctx: RollupContext, demands: RollupDemand[]): Rol
   const chases = demands.filter((demand): demand is Extract<RollupDemand, { kind: 'chase' }> => demand.kind === 'chase');
   const walks = demands.filter((demand): demand is Exclude<RollupDemand, { kind: 'coverage' | 'chase' }> => demand.kind !== 'coverage' && demand.kind !== 'chase');
   for (const demand of coverage) {
-    const table = catalogDifficultyCoverage(ctx.charts, ctx.links, demand.identityMode);
-    const counts = ctx.difficultyCounts?.[demand.identityMode]
-      ?? ownerDifficultyCounts(table, identitiesFromPasses(table, ctx.links, ctx.passes));
+    const table = catalogDifficultyCoverage(ctx.charts, ctx.links, demand.identityMode, demand.maxDurationMs);
+    const prepared = demand.maxDurationMs === undefined ? ctx.difficultyCounts?.[demand.identityMode] : undefined;
+    const counts = prepared ?? cachedOwnerDifficultyCounts(ctx.charts, ctx.links, demand.identityMode, ctx.passes, demand.maxDurationMs);
     const count = lookupDifficultyCount(counts, demand.label);
     slots.set(demand.key, {
       n: count.cleared,
@@ -749,11 +773,11 @@ export function computeRollups(ctx: RollupContext, demands: RollupDemand[]): Rol
     if (demand.kind === 'maxGroup') maxGroupAggs.set(demand.key, new Map());
   }
 
-  const chartById = new Map(ctx.charts.map((chart) => [chart.id, chart]));
+  const chartById = ctx.passes.length ? chartsById(ctx.charts) : undefined;
   for (let index = 0; index < ctx.passes.length; index += 1) {
     if ((index & 127) === 0) throwIfBadgeCancelled();
     const pass = ctx.passes[index];
-    const chart = chartById.get(pass.levelId);
+    const chart = chartById?.get(pass.levelId);
     for (const demand of walks) {
       if (!matchPred(demand.pred, pass, ctx, demand.identityMode, chart)) continue;
       if (demand.kind === 'count') {

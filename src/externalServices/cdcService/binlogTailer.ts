@@ -12,6 +12,7 @@ import { CDC_WATCHED_TABLES } from './constants.js';
 import { loadBinlogCheckpointFrom, saveBinlogCheckpointTo } from './binlogCheckpoint.js';
 import { isCdcIngestPaused } from './cdcRestoreCoordination.js';
 import { publishCdcRow } from './publisher.js';
+import { sparseLevelColumns } from './levelCoverageColumns.js';
 import type { CdcOp } from '@/server/services/eventBus/types.js';
 
 // Aliased to `any` to prevent the deep `redis` client generics from being
@@ -101,6 +102,7 @@ function attachBinlogHandler(
                 table,
                 schema,
                 op: 'u' as CdcOp,
+                levelCoverageColumns: sparseLevelColumns(e, true),
                 before: pair.before as Record<string, unknown>,
                 after: pair.after as Record<string, unknown>,
                 binlogFilename,
@@ -130,6 +132,7 @@ function attachBinlogHandler(
                 table,
                 schema,
                 op: 'd' as CdcOp,
+                levelCoverageColumns: sparseLevelColumns(e, false),
                 before: row as Record<string, unknown>,
                 after: null,
                 binlogFilename,

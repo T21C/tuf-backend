@@ -9,6 +9,7 @@ import { getLevelIdsByArtistId, getLevelIdsByCreatorId, getLevelIdsByPlayerId, g
 import { cdcPassProjectorDebounce } from './cdcPassProjectorDebounce.js';
 import { cdcLevelCreditsProjectorDebounce } from './cdcLevelCreditsProjectorDebounce.js';
 import { songDurationRefreshDebounce } from '@/server/services/data/songDurationRefreshDebounce.js';
+import { enqueueDurationChange } from '@/server/services/badges/jobs/durationJobs.js';
 import { CDC_PASSES_STREAM_BLOCK_MS } from '@/server/services/elasticsearch/misc/constants.js';
 import { invalidatePackLevelsCachesForLevelIds } from '@/server/services/packs/packDetailCacheService.js';
 import Curation from '@/models/curations/Curation.js';
@@ -230,6 +231,8 @@ export function startCdcProjectors(): void {
           case 'levels': {
             const id = rowId(before, after);
             if (id == null) return;
+            await enqueueDurationChange(id, before, after,
+              fields.levelCoverageColumns ? JSON.parse(fields.levelCoverageColumns) : undefined);
             const diffChanged = op === 'u' && num(before?.diffId) !== num(after?.diffId);
             if (diffChanged) {
               try {

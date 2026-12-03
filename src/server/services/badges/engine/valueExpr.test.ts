@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateBadge, type ChartFact, type OwnerInput, type PassFact, type WorldPass } from './evaluate.js';
+import { planCollectionExpression } from './collectionExpr.js';
 import { emptyJudgements } from './judgement.js';
 import { normalizeDefinition } from './params.js';
 import { parseValueExpr } from './valueExpr.js';
-import { computeRollups, planValueSource, unionDemands } from './planExpr.js';
+import { boundedCoverageScope, computeRollups, planValueSource, unionDemands } from './planExpr.js';
 import { prepareOwnerDifficultyCounts } from './difficultyCoverage.js';
 
 function pass(partial: Partial<PassFact> & Pick<PassFact, 'id' | 'levelId'>): PassFact {
@@ -83,6 +84,86 @@ function valueBadge(expression: string, extra: Record<string, unknown> = {}) {
   return { ...normalized.value, id: 1 };
 }
 
+test('indexed chart and pack collection terms match the interpreter, including raw credit and proof order', () => {
+  const charts = [1, 2, 3, 4].map(id => ({
+    ...chart(id), isReference: id <= 2, curationNames: id <= 3 ? ['special'] : [], curationCounts: id !== 3,
+  }));
+  const passes = [3, 2, 1, 1, 4].map((levelId, i) => pass({
+    id: 20 - i, levelId, createdAt: i === 2 ? '2023-05-01' : '2025-05-01',
+  }));
+  const input = owner({ charts, passes, packLevels: { 12: [4, 2, 2, 999] }, since: '2024-01-01' });
+  for (const shape of ['reference', 'curation', 'pack']) {
+    const pred = (v: string) => shape === 'reference' ? `${v}.reference == true` : `${v}.curation.includes("special")`;
+    const pool = shape === 'pack' ? 'pack()' : `levels.filter(x => ${pred('x')})`;
+    const member = `r => clears.some(p => p.levelId == ${shape === 'pack' ? 'r' : 'r.levelId'})`;
+    const progress = shape === 'pack' ? `count(${pool}.filter(${member}))` : `count(clears.filter(x => ${pred('x')}))`;
+    const formula = (zero: string) => `result(count(${pool}) > 0 && ${pool}.every(${member}) ? 2 : 0, ${progress}, ${zero}, count(${pool}))`;
+    const fast = formula('0');
+    // The interpreter's count over an empty literal list is zero and has no proof IDs.
+    const slow = formula('count([])');
+    const fastAst = parseValueExpr(fast);
+    const slowAst = parseValueExpr(slow);
+    assert.ok(fastAst.ok && planCollectionExpression(fastAst.ast));
+    assert.ok(slowAst.ok && !planCollectionExpression(slowAst.ast));
+    for (const raw of [input, { ...input, frozenIds: [1, 3, 3] }, { ...input, passes: [] }, owner()]) {
+      for (const backfill of ['now', 'forward']) {
+        const opts = { backfill, grant: 'resetOnGrowth', params: { expression: fast, packId: 12 } };
+        const def = valueBadge(fast, opts);
+        const expected = evaluateBadge({ ...def, params: { ...def.params, expression: slow } }, raw);
+        const actual = evaluateBadge(def, raw);
+        assert.deepEqual(actual, expected, `${shape} / ${backfill}`);
+        if (raw === input && backfill === 'now') {
+          assert.equal(actual.tier, 2);
+          assert.equal(actual.credit, shape === 'curation' ? 4 : 3);
+          const proofs = shape === 'pack' ? [] : shape === 'curation' ? [20, 19, 18, 17] : [19, 18, 17];
+          assert.deepEqual(actual.provingPassIds, proofs);
+        }
+      }
+    }
+  }
+});
+
+test('collection plans keep short-circuit proofs and reject mixed targets and shadowed variables', () => {
+  const source = 'result(0, false ? count(clears.filter(p => p.reference == true)) : count(levels.filter(l => l.reference == true)), 0, 1)';
+  const def = valueBadge(source);
+  const input = owner({ charts: [{ ...chart(1), isReference: true }], passes: [pass({ id: 2, levelId: 1 })] });
+  assert.deepEqual(evaluateBadge(def, input).provingPassIds, []);
+  for (const expression of [
+    'count(levels.filter(l => l.reference == true)) + count(clears.filter(p => p.curation.includes("other")))',
+    'pack().every(clears => clears.some(p => p.levelId == clears))',
+    'levels.filter(l => l.reference == true).every(p => clears.some(p => p.levelId == p.levelId))',
+    'count(levels.filter(l => l.reference == true)) + count(clears)',
+  ]) {
+    const parsed = parseValueExpr(expression);
+    assert.ok(parsed.ok);
+    assert.equal(planCollectionExpression(parsed.ast), null);
+  }
+});
+
+test('equivalent predicates share target collections and a single clear index per owner', () => {
+  let reads = 0;
+  const charts = [{ ...chart(1), get isReference() { reads++; return true; } }, chart(2)];
+  let passReads = 0;
+  function countedPass(id: number, levelId: number) {
+    return { ...pass({ id, levelId }), get id() { passReads++; return id; } };
+  }
+  const input = owner({ charts, passes: [countedPass(10, 1), countedPass(11, 2)] });
+  const formulas = [
+    'levels.filter(l => l.reference).every(l => clears.some(p => l.levelId === p.levelId))',
+    'count(levels.filter(l => true === l.reference).filter(l => clears.some(p => p.levelId == l.levelId)))',
+    'pack().every(id => clears.some(p => id === p.levelId))',
+  ];
+  for (const expression of formulas) {
+    const parsed = parseValueExpr(expression);
+    assert.ok(parsed.ok && planCollectionExpression(parsed.ast));
+    const def = valueBadge(expression, { params: { expression, packId: 1 } });
+    assert.equal(evaluateBadge(def, { ...input, packLevels: { 1: [2] } }).tier, 1);
+  }
+  assert.equal(reads, 1);
+  assert.equal(passReads, 2);
+  assert.equal(evaluateBadge(valueBadge(formulas[0]), owner({ charts })).tier, 0);
+});
+
 test('a value expression can require 75% of one difficulty', () => {
   const expression = 'result(difficulty("G10").total >= 8 && difficulty("G10").ratio >= 0.75 ? 1 : 0, difficulty("G10").cleared, 0, difficulty("G10").total)';
   const def = valueBadge(expression);
@@ -148,6 +229,124 @@ test('frozen difficulty snapshots keep the original chart set', () => {
   assert.equal(result.tier, 1);
   assert.equal(result.credit, 6);
   assert.equal(result.barTo, 8);
+});
+
+function collectionBadge(label: string, ratio: number, backfill = 'now') {
+  const coverage = `difficulty("${label}", 1200000)`;
+  return valueBadge(
+    `result(${coverage}.ratio >= ${ratio} && ${coverage}.total > 7 ? 1 : 0, ${coverage}.cleared, 0, ${coverage}.total)`,
+    { identity: 'chartSubgroup', grant: 'persistSnapshot', backfill },
+  );
+}
+
+test('bounded snapshots freeze required charts while short linked clears continue to prove their identities', () => {
+  const required = Array.from({ length: 8 }, (_, i) => ({ ...chart(i + 1, 'Example0'), durationMs: 90_000 }));
+  const sibling = { ...chart(20, 'G1'), durationMs: 100_000 };
+  const tooLong = { ...chart(21, 'G1'), durationMs: 1_200_000 };
+  const group = { groupId: 5, chartSubgroup: 3, vfxSubgroup: null };
+  const initial = owner({
+    charts: [...required, sibling, tooLong],
+    links: { 1: group, 20: group, 21: group },
+    since: '2024-01-01T00:00:00Z',
+    passes: [...required.slice(1), sibling].map(({ id }) => pass({ id, levelId: id })),
+  });
+  for (const backfill of ['now', 'forward']) {
+    const def = collectionBadge('Example0', 1, backfill);
+    const live = evaluateBadge(def, initial);
+    assert.deepEqual([live.tier, live.credit, live.barTo], [1, 8, 8]);
+    assert.deepEqual(live.snapshotIds, required.map(({ id }) => id));
+    const frozen = { ...initial, frozenIds: live.snapshotIds };
+    const again = evaluateBadge(def, frozen);
+    assert.deepEqual([again.tier, again.credit, again.barTo, again.snapshotIds], [1, 8, 8, live.snapshotIds]);
+
+    const newcomer = { ...chart(22, 'Example0'), durationMs: 10_000 };
+    const grown = { ...frozen, charts: [...frozen.charts, newcomer], passes: [
+      ...initial.passes.filter((p) => p.levelId !== sibling.id),
+      pass({ id: 21, levelId: tooLong.id }), pass({ id: 22, levelId: newcomer.id }),
+    ] };
+    const unrelated = evaluateBadge(def, grown);
+    assert.deepEqual([unrelated.tier, unrelated.credit, unrelated.barTo], [0, 7, 8]);
+    const linked = evaluateBadge(def, { ...grown, links: { ...grown.links, 22: group } });
+    assert.deepEqual([linked.tier, linked.credit, linked.barTo], [1, 8, 8]);
+    const rerated = evaluateBadge(def, { ...frozen, charts: [...required, { ...sibling, diffName: 'Example0' }], links: {} });
+    assert.deepEqual([rerated.tier, rerated.credit, rerated.barTo], [0, 7, 8]);
+  }
+});
+
+test('coverage rules use eligible chart identities for the minimum, percentage and progress', () => {
+  const partial = collectionBadge('Example0', 0.7);
+  const all = collectionBadge('Example0', 1);
+  const charts = [1, 2, 3, 4, 5, 6, 7, 1199999, 1199999, 1200000, 1200001, null, 0]
+    .map((durationMs, i) => ({ ...chart(i + 1, 'Example0'), durationMs }));
+  const links = { 8: { groupId: 7, chartSubgroup: 2, vfxSubgroup: null }, 9: { groupId: 7, chartSubgroup: 2, vfxSubgroup: null } };
+  const passed = (ids: number[]) => ids.map((levelId, id) => pass({ levelId, id }));
+  const input = owner({ charts, links, passes: passed([1, 1, 2, 3, 4, 5, 10, 11, 12, 13]) });
+  const below = evaluateBadge(partial, input);
+  assert.deepEqual([below.tier, below.credit, below.barTo], [0, 5, 8]);
+  const six = { ...input, passes: [...input.passes, ...passed([6])] };
+  assert.equal(evaluateBadge(partial, six).tier, 1);
+  assert.equal(evaluateBadge(all, six).tier, 0);
+  const eight = { ...six, passes: [...six.passes, ...passed([7, 9])] };
+  assert.equal(evaluateBadge(all, eight).tier, 1);
+  const seven = { ...eight, charts: charts.filter(item => item.id !== 7) };
+  assert.equal(evaluateBadge(partial, seven).tier, 0);
+  assert.equal(evaluateBadge(all, seven).tier, 0);
+  assert.deepEqual(evaluateBadge(all, eight).snapshotIds, charts.slice(0, 9).map(item => item.id));
+});
+
+test('forward and frozen rules apply their own pass window even with unbounded counts prepared', () => {
+  const def = collectionBadge('Example20', 1, 'forward');
+  const charts = Array.from({ length: 10 }, (_, i) => ({ ...chart(i + 1, 'Example20'), durationMs: i === 9 ? 1200000 : 90000 }));
+  const passes = charts.map(item => pass({ id: item.id, levelId: item.id,
+    createdAt: item.id === 1 ? '2024-01-01T00:00:00Z' : '2024-03-01T00:00:00Z' }));
+  const links = {};
+  const input = owner({ charts, links, passes, since: '2024-02-01T00:00:00Z',
+    difficultyCounts: prepareOwnerDifficultyCounts(charts, links, passes, ['chartSubgroup']) });
+  const forward = evaluateBadge(def, input);
+  assert.deepEqual([forward.tier, forward.credit, forward.barTo], [0, 8, 9]);
+  const frozen = evaluateBadge(def, { ...input, frozenIds: [2, 3, 4, 5, 6, 7, 8, 9, 10] });
+  assert.deepEqual([frozen.tier, frozen.credit, frozen.barTo, frozen.snapshotIds], [1, 8, 8, [2, 3, 4, 5, 6, 7, 8, 9]]);
+});
+
+test('paired synthetic definitions share their bounded slots and one pass filter per publication cutoff', () => {
+  const visits = { charts: 0, passes: 0, forwardWindows: 0 };
+  function tracked<T>(rows: T[], kind: 'charts' | 'passes'): T[] {
+    return new Proxy(rows, { get(target, property, receiver) {
+      if (property === Symbol.iterator) visits[kind]++;
+      if (kind === 'passes' && property === 'filter') visits.forwardWindows++;
+      return Reflect.get(target, property, receiver);
+    } });
+  }
+  const charts = tracked(Array.from({ length: 210 }, (_, id) => ({
+    ...chart(id, `Example${id % 21}`), durationMs: id >= 168 ? 1200000 : 60000,
+  })), 'charts');
+  const passes = tracked(Array.from({ length: 126 }, (_, id) => pass({ id, levelId: id })), 'passes');
+  const defs = Array.from({ length: 21 }, (_, i) => [
+    collectionBadge(`Example${i}`, 0.7), collectionBadge(`Example${i}`, 1, i < 8 ? 'forward' : 'now'),
+  ]).flat();
+  assert.equal(boundedCoverageScope(defs)?.labels.length, 21);
+  const demands = unionDemands(defs.map(def => planValueSource(def.params.expression!, def.identity)));
+  assert.equal(demands.length, 21);
+  const input = owner({ passes, charts, since: '2024-05-01T00:00:00Z' });
+  input.rollups = computeRollups(input, demands);
+  for (const [i, def] of defs.entries()) {
+    const result = evaluateBadge(def, input);
+    assert.deepEqual([result.tier, result.credit, result.barTo], [i % 2 === 0 ? 1 : 0, 6, 8]);
+  }
+  assert.deepEqual(visits, { charts: 1, passes: 1, forwardWindows: 1 });
+});
+
+test('bounded and unbounded difficulty counts stay distinct in both planner and interpreter', () => {
+  const input = owner({ charts: [{ ...chart(1, 'Example0'), durationMs: 25 }, { ...chart(2, 'Example0'), durationMs: 50 }] });
+  const expression = 'difficulty("Example0", 40).total + difficulty("Example0").total + difficulty("Example0", 20).total';
+  assert.equal(evaluateBadge(valueBadge(expression), input).credit, 3);
+  assert.equal(evaluateBadge(valueBadge(expression, { backfill: 'forward' }), input).credit, 3);
+  assert.equal(boundedCoverageScope([valueBadge(expression)]), undefined);
+  assert.equal(boundedCoverageScope([collectionBadge('Example0', 1), valueBadge('count(clears)')]), undefined);
+  for (const limit of ['null', '0', '-1', '4.5', '"1200000"']) {
+    assert.equal(parseValueExpr(`difficulty("Example0", ${limit})`).ok, false);
+  }
+  assert.equal(parseValueExpr('sum([1], difficulty => difficulty(1, 0))').ok, true);
 });
 
 test('sequence and consecutive walk clears in upload order', () => {
@@ -420,6 +619,36 @@ test('coverage badges share one rollup table and skip per-badge clears', () => {
   assert.equal(results[0].credit, 0);
   assert.equal(results[0].barTo, 8);
   assert.ok(elapsed < 500, `took ${elapsed}ms`);
+});
+
+void test('pass rollups index each catalog once across owners, including misses', () => {
+  let idReads = 0;
+  const fact = { ...chart(11), durationMs: 500, charterIds: [7], isReference: true };
+  const charts = [{ ...fact, get id() { idReads += 1; return 11; } }];
+  const expressions = [
+    'count(clears.filter(clear => clear.ownerIsCharter == true))',
+    'count(clears.filter(clear => clear.durationMs >= 500))',
+    'count(clears.filter(clear => clear.reference == false && clear.charterCount == 0))',
+  ];
+  const plans = expressions.map((expression) => {
+    const plan = planValueSource(expression, 'level');
+    assert.ok(plan?.pure);
+    return plan;
+  });
+  const demands = unionDemands(plans);
+  const credits = (input: OwnerInput) => {
+    const slots = computeRollups(input, demands);
+    return plans.map((plan) => slots.get(plan.demands[0].key)?.n);
+  };
+  assert.deepEqual(credits(owner({ charts })), [0, 0, 0]);
+  assert.equal(idReads, 0);
+
+  const passes = [pass({ id: 1, levelId: 11 }), pass({ id: 2, levelId: 99, durationMs: 600 })];
+  assert.deepEqual(credits(owner({ charts, passes })), [1, 2, 1]);
+  assert.deepEqual(credits(owner({ charts, passes, ownerId: 8 })), [0, 2, 1]);
+  assert.equal(idReads, 1);
+  const replaced = [{ ...fact, durationMs: 400, charterIds: [], isReference: false }];
+  assert.deepEqual(credits(owner({ charts: replaced, passes })), [0, 1, 2]);
 });
 
 test('manualLock still matches from the expression without an approved review', () => {

@@ -19,7 +19,8 @@ export { definitionExpression, shouldEnqueueOnSave, skipsBadgeJob } from './jobs
 export { registerBadgeHooks } from './jobs/hooks.js';
 export { startBadgeJobWorker, stopBadgeJobWorker } from './jobs/worker.js';
 export { logBadgeFailure, snapshotMissingPasses } from './catalog/snapshot.js';
-export { readOwnerBadges, saveOwnerEquips } from './present/read.js';
+export { readOwnerBadges, readPlayerDifficultyLevels, saveOwnerEquips } from './present/read.js';
+export { parseDifficultyPage } from './present/difficultyLevels.js';
 export {
   BadgeAwardRequestError,
   createAwardRequest,

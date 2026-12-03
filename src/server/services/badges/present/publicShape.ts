@@ -31,6 +31,7 @@ export type PublicBadgePendingRequest = {
 
 export type PublicBadge = {
   id: number;
+  slug: string;
   name: string;
   description: string | null;
   icon: string | null;
@@ -119,6 +120,7 @@ export function toPublicBadge(
     : [];
   return {
     id: def.id,
+    slug: def.slug,
     name: def.name,
     description: def.display.description,
     icon: def.display.icon,
