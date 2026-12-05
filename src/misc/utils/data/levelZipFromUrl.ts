@@ -1,7 +1,10 @@
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
+import fs from 'node:fs';
+import path from 'node:path';
 import net from 'node:net';
+import {finished} from 'node:stream/promises';
 import type {Readable} from 'node:stream';
 import axios, {
   type AddressFamily,
@@ -36,12 +39,14 @@ export {
  * One reader for every user-supplied level-zip URL.
  * Each hop (the original link, a redirect, a Drive confirm URL) is admitted by
  * {@link inspectLevelZipFetchUrl}, resolved, and connected only to those addresses.
- * The bytes are not archive-checked here: callers pass them to the same finalize
- * route a chunked upload uses, and CDN ingest does the bomb and path checks.
+ * Zip bodies are written to a caller-supplied path (not buffered). HTML hops
+ * (Drive interstitial) are capped and peeked. Archive checks happen in CDN ingest.
  */
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 const MAX_HOPS = 8;
+const HTML_PEEK_BYTES = 4096;
+const HTML_HOP_MAX_BYTES = 1_000_000;
 
 const DOWNLOAD_HEADERS = {
   'User-Agent':
@@ -149,6 +154,13 @@ export type DownloadZipFromUrlOptions = {
   onProgress?: (p: ZipUrlDownloadProgress) => void | Promise<void>;
   /** Optional abort signal (axios cancel). */
   signal?: AbortSignal;
+  /** Override {@link LEVEL_ZIP_IMPORT_MAX_BYTES} for this download. */
+  maxBytes?: number;
+};
+
+export type LevelZipFileDownload = {
+  path: string;
+  bytes: number;
 };
 
 export type LevelZipPolicyReadOptions = DownloadZipFromUrlOptions & {
@@ -234,6 +246,136 @@ function destroyStream(stream: Readable | undefined): void {
   if (!stream.destroyed) stream.destroy();
 }
 
+function writeStreamChunk(out: fs.WriteStream, chunk: Buffer): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (out.destroyed || out.errored) {
+      reject(out.errored ?? new Error('Download write stream closed'));
+      return;
+    }
+    const onError = (err: Error) => {
+      out.off('drain', onDrain);
+      reject(err);
+    };
+    const onDrain = () => {
+      out.off('error', onError);
+      resolve();
+    };
+    out.once('error', onError);
+    const ok = out.write(chunk);
+    if (ok) {
+      out.off('error', onError);
+      resolve();
+    } else {
+      out.once('drain', onDrain);
+    }
+  });
+}
+
+/**
+ * Write an HTTP body to `destPath` with a hard byte cap. Optional HTML peek:
+ * generic markup is rejected immediately; Drive interstitials are capped at 1 MiB.
+ */
+export async function pipeLimitedStreamToFile(
+  stream: Readable,
+  destPath: string,
+  options: {
+    maxBytes: number;
+    totalHint?: number;
+    signal?: AbortSignal;
+    onProgress?: DownloadZipFromUrlOptions['onProgress'];
+    htmlPeek?: 'reject' | 'cap' | 'ignore';
+    cancelledMessage?: string;
+  },
+): Promise<{bytes: number}> {
+  await fs.promises.mkdir(path.dirname(destPath), {recursive: true});
+  const out = fs.createWriteStream(destPath);
+  let loaded = 0;
+  let maxBytes = options.maxBytes;
+  const peekChunks: Buffer[] = [];
+  let peekLen = 0;
+  let inspected = false;
+  const totalHint = options.totalHint ?? 0;
+  const htmlPeek = options.htmlPeek ?? 'ignore';
+  const cancelled: ZipUrlDownloadFailure = {
+    error: options.cancelledMessage ?? 'Download was cancelled',
+    code: 499,
+  };
+
+  const onAbort = () => {
+    stream.destroy();
+    out.destroy();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) {
+      onAbort();
+      await fs.promises.unlink(destPath).catch(() => undefined);
+      throw cancelled;
+    }
+    options.signal.addEventListener('abort', onAbort, {once: true});
+  }
+
+  const inspectPeek = (head: Buffer) => {
+    if (inspected || htmlPeek === 'ignore') {
+      inspected = true;
+      return;
+    }
+    inspected = true;
+    if (!bodyLooksLikeMarkup(head)) return;
+    if (htmlPeek === 'cap') {
+      maxBytes = Math.min(maxBytes, HTML_HOP_MAX_BYTES);
+      return;
+    }
+    throw {
+      error: 'Download URL returned HTML instead of a zip file (unexpected interstitial or login page).',
+      code: 400,
+    };
+  };
+
+  try {
+    for await (const chunk of stream) {
+      if (options.signal?.aborted) throw cancelled;
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      loaded += bytes.length;
+      if (!inspected) {
+        if (peekLen < HTML_PEEK_BYTES) {
+          peekChunks.push(bytes);
+          peekLen += bytes.length;
+        }
+        if (peekLen >= HTML_PEEK_BYTES) {
+          inspectPeek(Buffer.concat(peekChunks).subarray(0, HTML_PEEK_BYTES));
+        }
+      }
+      if (loaded > maxBytes) {
+        stream.destroy();
+        throw {error: 'Downloaded file exceeds maximum allowed size', code: 400};
+      }
+      await writeStreamChunk(out, bytes);
+      const total = totalHint > 0 ? totalHint : 0;
+      const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+      await options.onProgress?.({loaded, total, percent});
+    }
+    if (!inspected) {
+      inspectPeek(Buffer.concat(peekChunks));
+    }
+    if (loaded > maxBytes) {
+      throw {error: 'Downloaded file exceeds maximum allowed size', code: 400};
+    }
+    if (!out.destroyed) {
+      out.end();
+      await finished(out);
+    }
+    return {bytes: loaded};
+  } catch (err) {
+    out.destroy();
+    await fs.promises.unlink(destPath).catch(() => undefined);
+    if (isZipUrlDownloadFailure(err)) throw err;
+    if (options.signal?.aborted) throw cancelled;
+    throw err;
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 async function readBody(
   stream: Readable,
   maxBytes: number,
@@ -315,6 +457,68 @@ async function requestHop(
   }
 }
 
+type HopFileResponse = {status: number; location: string | null; bytes: number};
+
+async function requestHopToFile(
+  url: string,
+  addresses: readonly string[],
+  destPath: string,
+  options: {
+    maxBytes: number;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    headers?: Record<string, string>;
+    onProgress?: DownloadZipFromUrlOptions['onProgress'];
+    htmlPeek: 'reject' | 'cap' | 'ignore';
+  },
+): Promise<HopFileResponse> {
+  const httpAgent = new http.Agent({keepAlive: false});
+  const httpsAgent = new https.Agent({keepAlive: false});
+  let stream: Readable | undefined;
+  try {
+    const response = await axios.get<Readable>(url, {
+      responseType: 'stream',
+      timeout: options.timeoutMs,
+      maxContentLength: options.maxBytes,
+      maxBodyLength: options.maxBytes,
+      maxRedirects: 0,
+      proxy: false,
+      validateStatus: () => true,
+      headers: options.headers,
+      signal: options.signal,
+      httpAgent,
+      httpsAgent,
+      lookup: pinnedLookup(addresses),
+    });
+    stream = response.data;
+    const status = response.status;
+    const location = headerValue(response.headers, 'location');
+    if (status !== 200) {
+      return {status, location, bytes: 0};
+    }
+    const advertised = contentLength(response.headers);
+    if (advertised > options.maxBytes) {
+      throw {error: 'Downloaded file exceeds maximum allowed size', code: 400};
+    }
+    await fs.promises.unlink(destPath).catch(() => undefined);
+    const written = await pipeLimitedStreamToFile(stream, destPath, {
+      maxBytes: options.maxBytes,
+      totalHint: advertised,
+      signal: options.signal,
+      onProgress: options.onProgress,
+      htmlPeek: options.htmlPeek,
+    });
+    return {status, location, bytes: written.bytes};
+  } catch (err) {
+    if (isZipUrlDownloadFailure(err)) throw err;
+    throw normalizeZipUrlDownloadError(err);
+  } finally {
+    destroyStream(stream);
+    httpAgent.destroy();
+    httpsAgent.destroy();
+  }
+}
+
 /**
  * Fetch `rawUrl`, following redirects ourselves. Every hop uses the same admission check
  * and a DNS result that was already rejected if any address was non-public.
@@ -374,13 +578,99 @@ export async function readUrlWithLevelZipPolicy(
   throw {error: 'Download URL redirected too many times.', code: 400};
 }
 
-export async function downloadZipFromUrl(
+/**
+ * Same hop walker as {@link readUrlWithLevelZipPolicy}, but each 200 body is
+ * streamed to `destPath` instead of concatenated in memory.
+ */
+export async function readUrlWithLevelZipPolicyToFile(
+  rawUrl: string,
+  destPath: string,
+  options?: LevelZipPolicyReadOptions & {htmlPeek?: 'reject' | 'cap' | 'ignore'},
+): Promise<LevelZipFileDownload> {
+  const maxBytes = options?.maxBytes ?? LEVEL_ZIP_IMPORT_MAX_BYTES;
+  const timeoutMs = options?.timeoutMs ?? DOWNLOAD_TIMEOUT_MS;
+  let current = rawUrl.trim();
+  const visited = new Set<string>();
+
+  for (let hop = 0; hop < MAX_HOPS; hop++) {
+    const target = admitLevelZipUrl(current);
+    if (options?.allowHop && !options.allowHop(target)) {
+      throw {error: levelZipFetchRejectionMessage('blocked-host'), code: 400};
+    }
+    if (visited.has(target.href)) {
+      throw {error: 'Download URL redirected too many times.', code: 400};
+    }
+    visited.add(target.href);
+
+    const addresses = await pinnedAddresses(target.hostname);
+    const htmlPeek =
+      options?.htmlPeek ?? (isGoogleDriveHost(target.hostname) ? 'cap' : 'reject');
+    const response = await requestHopToFile(target.href, addresses, destPath, {
+      maxBytes,
+      timeoutMs,
+      signal: options?.signal,
+      headers: options?.headers,
+      onProgress: options?.onProgress,
+      htmlPeek,
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      if (!response.location) {
+        throw {error: 'Download URL redirected without a destination.', code: 502};
+      }
+      const next = inspectLevelZipRedirect(target.href, response.location, CDN_ADMISSION);
+      if (!next.ok) {
+        throw {error: levelZipFetchRejectionMessage(next.reason), code: 400};
+      }
+      current = next.url.href;
+      continue;
+    }
+
+    if (response.status !== 200) {
+      throw httpStatusFailure(response.status);
+    }
+
+    const follow = options?.nextFromBody
+      ? options.nextFromBody(target, await readFileHead(destPath, HTML_HOP_MAX_BYTES))
+      : null;
+    if (follow) {
+      await fs.promises.unlink(destPath).catch(() => undefined);
+      current = follow;
+      continue;
+    }
+    if (response.bytes === 0) {
+      await fs.promises.unlink(destPath).catch(() => undefined);
+      throw {error: 'Downloaded file is empty', code: 400};
+    }
+    return {path: destPath, bytes: response.bytes};
+  }
+
+  throw {error: 'Download URL redirected too many times.', code: 400};
+}
+
+async function readFileHead(filePath: string, maxBytes: number): Promise<Buffer> {
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    const stat = await handle.stat();
+    const size = Math.min(stat.size, maxBytes);
+    if (size <= 0) return Buffer.alloc(0);
+    const buf = Buffer.alloc(size);
+    const {bytesRead} = await handle.read(buf, 0, size, 0);
+    return bytesRead === size ? buf : buf.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function downloadZipFromUrlToFile(
   url: string,
+  destPath: string,
   options?: DownloadZipFromUrlOptions,
-): Promise<Buffer> {
-  const buffer = await readUrlWithLevelZipPolicy(resolveDirectDownloadUrl(url), {
+): Promise<LevelZipFileDownload> {
+  const downloaded = await readUrlWithLevelZipPolicyToFile(resolveDirectDownloadUrl(url), destPath, {
     signal: options?.signal,
     onProgress: options?.onProgress,
+    maxBytes: options?.maxBytes,
     headers: DOWNLOAD_HEADERS,
     nextFromBody(target, body) {
       if (isGoogleDriveHost(target.hostname) && bodyLooksLikeDriveInterstitial(body)) {
@@ -404,14 +694,13 @@ export async function downloadZipFromUrl(
     },
   });
 
-  if (buffer.length === 0) {
-    throw {error: 'Downloaded file is empty', code: 400};
-  }
-  if (bodyLooksLikeMarkup(buffer)) {
+  const head = await readFileHead(downloaded.path, HTML_PEEK_BYTES);
+  if (bodyLooksLikeMarkup(head)) {
+    await fs.promises.unlink(downloaded.path).catch(() => undefined);
     throw {
       error: 'Download URL returned HTML instead of a zip file (unexpected interstitial or login page).',
       code: 400,
     };
   }
-  return buffer;
+  return downloaded;
 }

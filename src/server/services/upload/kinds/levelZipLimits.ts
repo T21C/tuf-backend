@@ -15,11 +15,12 @@ export const LEVEL_ZIP_MAX_FILE_SIZE_BYTES = 12 * GIB;
 export const LEVEL_SUBMISSION_ZIP_MAX_BYTES = GIB;
 
 /**
- * Transfer ceiling for URL and Workshop imports. Those paths still buffer the archive
- * in the API process. Chunked submission uploads use {@link LEVEL_SUBMISSION_ZIP_MAX_BYTES}
- * and do not pass through this buffer.
+ * Default transfer ceiling for URL and Workshop imports when the caller does not
+ * pass `maxBytes`. Imports stream to disk, then to CDN — they do not buffer the
+ * archive in the API process. Submission callers pass {@link LEVEL_SUBMISSION_ZIP_MAX_BYTES};
+ * existing-level replacement passes {@link LEVEL_ZIP_MAX_FILE_SIZE_BYTES}.
  */
-export const LEVEL_ZIP_IMPORT_MAX_BYTES = 1000 * 1024 * 1024;
+export const LEVEL_ZIP_IMPORT_MAX_BYTES = LEVEL_SUBMISSION_ZIP_MAX_BYTES;
 
 /** Max simultaneous in-progress level-zip sessions per user (uploading/assembling). */
 export const LEVEL_ZIP_MAX_CONCURRENT_SESSIONS = 3;

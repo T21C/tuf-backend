@@ -8,16 +8,15 @@ export function isAssembledZipMissingError(err: unknown): boolean {
 }
 
 /**
- * Read the chunked-upload assembled zip with short retries (FS settle).
- * Callers doing async finalize should snapshot the buffer before returning 202 so CDN work
- * does not depend on the session workspace still being on disk (reaper/cancel/races).
+ * Confirm the chunked-upload assembled zip is on disk, with short retries (FS settle).
+ * Callers stream this path to CDN; they must not load it into RAM.
  */
-export async function readAssembledLevelZipFromPath(assembledFilePath: string): Promise<Buffer> {
+export async function assertAssembledLevelZipReadable(assembledFilePath: string): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 5; attempt > 0; attempt--) {
     try {
-      await fs.promises.access(assembledFilePath);
-      return await fs.promises.readFile(assembledFilePath);
+      await fs.promises.access(assembledFilePath, fs.constants.R_OK);
+      return;
     } catch (e) {
       lastErr = e;
       if (attempt <= 1) {

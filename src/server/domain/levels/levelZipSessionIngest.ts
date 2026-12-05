@@ -52,7 +52,7 @@ export type IngestedLevelZipChart = {
 };
 
 export interface IngestedLevelZip {
-  session: ResolvedLevelZipSession;
+  session: ResolvedLevelZipSession | null;
   fileId: string;
   directDl: string;
   originalName: string;
@@ -227,7 +227,7 @@ async function cancelResolvedSession(resolved: ResolvedLevelZipSession): Promise
 
 /** Drop the chunk workspace after the CDN file has been stored on a row. */
 export async function cancelIngestedLevelZipSession(ingested: IngestedLevelZip | null): Promise<void> {
-  if (!ingested) return;
+  if (!ingested?.session) return;
   await cancelResolvedSession(ingested.session);
 }
 

@@ -18,8 +18,10 @@ import {
 import {asZipUrlDownloadFailure} from '@/misc/utils/data/levelZipFromUrl.js';
 import {
   classifyLevelZipUserLink,
-  loadLevelZipBufferFromUserLink,
+  loadLevelZipToFile,
 } from '@/misc/utils/data/levelZipUserLink.js';
+import { createLevelZipImportArchive } from '@/server/domain/levels/levelZipImportWorkspace.js';
+import { LEVEL_SUBMISSION_ZIP_MAX_BYTES } from '@/server/services/upload/kinds/levelZipLimits.js';
 import { isYsmodOnlyState } from '@/server/submissions/submissionEvidenceRules.js';
 import { matchLevelFileBySelection } from '@/externalServices/cdnService/domain/level/matchLevelFileSelection.js';
 import { normalizeLevelDlLinkSnapshot } from '@/server/domain/levels/levelDlLinkSnapshot.js';
@@ -309,12 +311,16 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
         .catch(() => undefined);
     };
 
-    let fileBuffer: Buffer;
+    const importArchive = await createLevelZipImportArchive();
+    let downloadedBytes = 0;
     try {
-      fileBuffer = await loadLevelZipBufferFromUserLink(trimmed, {
+      const downloaded = await loadLevelZipToFile(trimmed, importArchive.archivePath, {
         onProgress: ({ loaded, total, percent }) => emitDownloadProgress(loaded, total, percent),
+        maxBytes: LEVEL_SUBMISSION_ZIP_MAX_BYTES,
       });
+      downloadedBytes = downloaded.bytes;
     } catch (downloadErr: unknown) {
+      await importArchive.cleanup();
       const fail = asZipUrlDownloadFailure(downloadErr);
       if (fail.code >= 400 && fail.code < 600) {
         logger.debug('submission upload-from-url: download failed', { code: fail.code, error: fail.error });
@@ -334,28 +340,37 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
             submissionId,
             source: 'upload_from_url',
             stage: 'download',
-            downloadBytes: fileBuffer.length,
-            downloadTotal: fileBuffer.length,
+            downloadBytes: downloadedBytes,
+            downloadTotal: downloadedBytes,
           },
         })
         .catch(() => undefined);
     }
 
+    const runUrlFinalize = async (response: Response | null) => {
+      try {
+        await finalizeSubmissionZipUploadFromBuffer({
+          req,
+          res: response,
+          submissionId,
+          expectedDirectDL,
+          zipSource: importArchive.archivePath,
+          encodedZipFileName,
+          assembledFilePathToUnlink: importArchive.archivePath,
+          uploadJobId,
+          uploadJobMeta: { source: 'upload_from_url', stage: 'cdn' },
+        });
+      } catch (err) {
+        await importArchive.cleanup();
+        throw err;
+      }
+    };
+
     if (uploadJobId) {
       activeLevelZipFinalizeBySubmissionId.set(submissionId, uploadJobId);
       void (async () => {
         try {
-          await finalizeSubmissionZipUploadFromBuffer({
-            req,
-            res: null,
-            submissionId,
-            expectedDirectDL,
-            zipSource: fileBuffer,
-            encodedZipFileName,
-            assembledFilePathToUnlink: null,
-            uploadJobId,
-            uploadJobMeta: { source: 'upload_from_url', stage: 'cdn' },
-          });
+          await runUrlFinalize(null);
         } catch (err) {
           logger.error('Async submission upload-from-url finalise failed', {
             submissionId,
@@ -377,17 +392,7 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
 
     activeLevelZipFinalizeBySubmissionId.set(submissionId, 'sync');
     try {
-      await finalizeSubmissionZipUploadFromBuffer({
-        req,
-        res,
-        submissionId,
-        expectedDirectDL,
-        zipSource: fileBuffer,
-        encodedZipFileName,
-        assembledFilePathToUnlink: null,
-        uploadJobId,
-        uploadJobMeta: { source: 'upload_from_url', stage: 'cdn' },
-      });
+      await runUrlFinalize(res);
     } finally {
       activeLevelZipFinalizeBySubmissionId.delete(submissionId);
     }

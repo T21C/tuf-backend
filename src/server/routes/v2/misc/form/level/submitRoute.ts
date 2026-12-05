@@ -32,8 +32,9 @@ const router: Router = Router();
  *   - `meta` (text): JSON-encoded form fields + optional `uploadSessionId`
  *   - `evidence[]` (files): 0-10 image files, 10 MB max each
  *
- * The zip file itself never passes through multer — it arrives via the chunked
- * upload system (`/v2/upload`) and is referenced here by `uploadSessionId`.
+ * The zip file itself never passes through multer. It arrives via the chunked
+ * upload system (`/v2/upload`) as `uploadSessionId`, or is imported from a
+ * submitted download / Workshop link during this request and stored on CDN.
  */
 router.post(
   '/submit',

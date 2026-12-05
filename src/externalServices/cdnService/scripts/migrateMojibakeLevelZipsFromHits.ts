@@ -395,7 +395,7 @@ async function main(): Promise<void> {
                 res: null,
                 levelId: level.id,
                 expectedDlLink,
-                fileBuffer: zipBuffer,
+                zipSource: zipBuffer,
                 encodedZipFileName,
                 assembledFilePathToUnlink: null,
                 uploadSession: null,

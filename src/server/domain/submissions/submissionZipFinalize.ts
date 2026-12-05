@@ -14,6 +14,7 @@ import { SubmissionJobService } from '@/server/services/submissions/SubmissionJo
 import { shouldSkipEnqueue } from '@/server/services/submissions/submissionJobTypes.js';
 import { normalizeLevelDlLinkSnapshot } from '@/server/domain/levels/levelDlLinkSnapshot.js';
 import { LEVEL_SUBMISSION_ZIP_MAX_BYTES } from '@/server/services/upload/kinds/levelZipLimits.js';
+import { removeLevelZipImportArtifact } from '@/server/domain/levels/levelZipImportWorkspace.js';
 
 const submissionsSequelize = getSequelizeForModelGroup('submissions');
 
@@ -44,8 +45,8 @@ export function fileIdFromSubmissionDirectDl(directDL: string | null | undefined
 }
 
 /**
- * Upload a zip to CDN and swap `LevelSubmission.directDL`. `zipSource` is either an
- * assembled chunked-upload path (streamed) or an in-memory buffer from a URL import.
+ * Upload a zip to CDN and swap `LevelSubmission.directDL`. `zipSource` is an
+ * assembled chunked-upload path or a URL-import file on disk (both streamed).
  * No duration checks, Level stats, tags, or webhooks. Optimistic concurrency on
  * `directDL` + pending status.
  */
@@ -138,7 +139,7 @@ export async function finalizeSubmissionZipUploadFromBuffer(params: {
 
     if (assembledFilePathToUnlink) {
       try {
-        await fs.promises.unlink(assembledFilePathToUnlink);
+        await removeLevelZipImportArtifact(assembledFilePathToUnlink);
       } catch (unlinkError: any) {
         if (unlinkError.code !== 'ENOENT') {
           logger.warn('Failed to clean up assembled file:', unlinkError);

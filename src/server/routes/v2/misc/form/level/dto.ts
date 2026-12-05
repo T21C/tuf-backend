@@ -1,5 +1,6 @@
 import { CDN_CONFIG } from '@/externalServices/cdnService/config.js';
 import { parseSongVerificationState } from '@/models/verificationStates.js';
+import { classifyLevelZipUserLink } from '@/misc/utils/data/levelZipUserLink.js';
 
 import { cleanVideoUrl } from '../shared/videoUrl.js';
 import { sanitizeNotes, sanitizeTextInput } from '../shared/sanitize.js';
@@ -82,6 +83,24 @@ function parsePositiveIntOrNull(value: unknown): number | null {
   return n;
 }
 
+function userLinkErrorMessage(err: unknown): string {
+  if (err && typeof err === 'object' && 'error' in err) {
+    const message = (err as { error?: unknown }).error;
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return 'Invalid download link';
+}
+
+function assertImportableUserLink(field: string, raw: string, errors: Array<{ field: string; message: string }>) {
+  if (!raw) return;
+  try {
+    classifyLevelZipUserLink(raw);
+  } catch (err) {
+    errors.push({ field, message: userLinkErrorMessage(err) });
+  }
+}
+
 /**
  * Pure: turns raw req.body into a normalised payload + a list of structural
  * errors. Does not hit the database. Callers are expected to follow up with
@@ -111,6 +130,19 @@ export function parseAndSanitizeLevelForm(body: Record<string, unknown>): Parsed
   }
   const directDL = sanitizeTextInput(directDLRaw);
   const wsLink = sanitizeTextInput(typeof body.wsLink === 'string' ? body.wsLink : '');
+  const hasZip =
+    asBool(body.hasZip) ||
+    (typeof body.uploadSessionId === 'string' && body.uploadSessionId.length > 0);
+  if (!hasZip && !directDL && !wsLink) {
+    errors.push({
+      field: 'directDL',
+      message: 'Provide a zip file, download link, or workshop link',
+    });
+  }
+  if (!hasZip) {
+    assertImportableUserLink('directDL', directDL, errors);
+    assertImportableUserLink('wsLink', wsLink, errors);
+  }
 
   const suffixRaw = typeof body.suffix === 'string' ? body.suffix : '';
   const suffix = suffixRaw ? sanitizeTextInput(suffixRaw).trim() || null : null;

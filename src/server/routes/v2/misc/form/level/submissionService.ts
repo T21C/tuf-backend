@@ -42,6 +42,8 @@ import {
   type IngestedLevelZip,
   type IngestedLevelZipChart,
 } from '@/server/domain/levels/levelZipSessionIngest.js';
+import { ingestLevelZipFromUserLink } from '@/server/domain/levels/levelZipUrlIngest.js';
+import { encodeZipFilenameForCdn } from '@/server/domain/levels/levelZipFilename.js';
 
 const evidenceService = EvidenceService.getInstance();
 
@@ -104,7 +106,7 @@ interface SubmissionRowIds {
 export async function createLevelSubmission(
   input: CreateLevelSubmissionInput,
 ): Promise<CreateLevelSubmissionResult> {
-  const { userId, formPayload, uploadSessionId, evidenceFiles } = input;
+  const { req, userId, formPayload, uploadSessionId, evidenceFiles } = input;
   const uploadJobId =
     input.uploadJobId && isUuidJobId(input.uploadJobId) ? input.uploadJobId : null;
 
@@ -153,28 +155,49 @@ export async function createLevelSubmission(
     }
   }
 
-  // Phase 3: resolve + upload the zip (if any) to CDN, OUTSIDE the main tx.
+  // Phase 3: ingest the zip to CDN (chunked upload or import from a submitted link),
+  // OUTSIDE the main tx. The stored directDL is always the CDN object.
   let ingested: IngestedLevelZip | null = null;
   let directDLFromCdn: string | null = null;
   let levelFiles: IngestedLevelZipChart[] = [];
 
-  if (uploadSessionId) {
+  const importUrl = sanitized.directDL.trim() || sanitized.wsLink.trim();
+  const importField = sanitized.directDL.trim() ? 'directDL' : 'wsLink';
+  if (!uploadSessionId && !importUrl) {
+    throw formError.bad('Provide a zip file, download link, or workshop link', { field: 'directDL' });
+  }
+
+  const abortFromRequest = abortSignalFromRequest(req);
+  try {
     try {
-      ingested = await ingestOwnedLevelZip({
-        uploadSessionId,
-        userId,
-        uploadJobId,
-        purpose: 'submission',
-        jobKind: 'level_submission_upload',
-        jobSource: 'level_submission',
-      });
+      if (uploadSessionId) {
+        ingested = await ingestOwnedLevelZip({
+          uploadSessionId,
+          userId,
+          uploadJobId,
+          purpose: 'submission',
+          jobKind: 'level_submission_upload',
+          jobSource: 'level_submission',
+        });
+      } else {
+        ingested = await ingestLevelZipFromUserLink({
+          url: importUrl,
+          userId,
+          uploadJobId,
+          encodedZipFileName: encodeZipFilenameForCdn(sanitized.song, sanitized.artist),
+          field: importField,
+          signal: abortFromRequest.signal,
+        });
+      }
     } catch (err) {
       if (err instanceof LevelZipSessionError) {
-        if (err.status === 401) throw formError.unauth(err.message);
-        if (err.status === 403) throw formError.forbid(err.message);
-        if (err.status === 404) throw formError.notFound(err.message);
-        if (err.status === 409) {
-          throw formError.conflict(err.message, { field: err.field, details: err.details });
+        if (err.field === 'uploadSessionId') {
+          if (err.status === 401) throw formError.unauth(err.message);
+          if (err.status === 403) throw formError.forbid(err.message);
+          if (err.status === 404) throw formError.notFound(err.message);
+          if (err.status === 409) {
+            throw formError.conflict(err.message, { field: err.field, details: err.details });
+          }
         }
         if (err.status === 413) {
           throw new FormError(413, err.message, { field: err.field, details: err.details });
@@ -183,21 +206,28 @@ export async function createLevelSubmission(
       }
       throw err;
     }
-    directDLFromCdn = ingested.directDl;
-    levelFiles = ingested.levelFiles;
+  } finally {
+    abortFromRequest.dispose();
+  }
 
-    if (
-      songRequiresYsModFlag &&
-      levelFiles.length > 0 &&
-      !levelFiles.some((f) => f.hasYouTubeStream)
-    ) {
-      await markCdnJobFailed('Level is missing the required YSMod (YouTubeStream) flag');
-      await discardIngestedLevelZip(ingested);
-      throw formError.bad(
-        'This song is YSMod-only: the submitted level must require the YouTubeStream mod',
-        { field: 'directDL' },
-      );
-    }
+  if (!ingested) {
+    throw formError.server('Failed to ingest level zip');
+  }
+
+  directDLFromCdn = ingested.directDl;
+  levelFiles = ingested.levelFiles;
+
+  if (
+    songRequiresYsModFlag &&
+    levelFiles.length > 0 &&
+    !levelFiles.some((f) => f.hasYouTubeStream)
+  ) {
+    await markCdnJobFailed('Level is missing the required YSMod (YouTubeStream) flag');
+    await discardIngestedLevelZip(ingested);
+    throw formError.bad(
+      'This song is YSMod-only: the submitted level must require the YouTubeStream mod',
+      { field: 'directDL' },
+    );
   }
 
   // Phase 4: DB write transaction — quick, tight, commits before any more I/O.
@@ -464,5 +494,18 @@ async function uploadEvidenceForSubmission(args: {
     requestId,
     transaction,
   );
+}
+
+function abortSignalFromRequest(req: Request | undefined): { signal?: AbortSignal; dispose: () => void } {
+  if (!req) return { dispose: () => undefined };
+  const controller = new AbortController();
+  const onClose = () => controller.abort();
+  req.once('close', onClose);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      req.removeListener('close', onClose);
+    },
+  };
 }
 
