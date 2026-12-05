@@ -12,8 +12,7 @@ import communityTags from './communityTags.js';
 import packs from './packs.js';
 import tournamentAppearances from './tournamentAppearances.js';
 import Level from '@/models/levels/Level.js';
-import { hasFlag } from '@/misc/utils/auth/permissionUtils.js';
-import { permissionFlags } from '@/config/constants.js';
+import { isSuperAdminOrTranslatorRead } from '@/misc/utils/auth/permissionUtils.js';
 
 const router: Router = Router();
 
@@ -44,7 +43,7 @@ router.head(
     }
 
     // If level is deleted and user is not super admin, return 403
-    if (level.isDeleted && (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN))) {
+    if (level.isDeleted && !isSuperAdminOrTranslatorRead(req.user, req.method)) {
       return res.status(403).end();
     }
 

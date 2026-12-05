@@ -13,7 +13,7 @@ import { PlayerStatsService } from '@/server/services/core/PlayerStatsService.js
 import { User } from '@/models/index.js';
 import { searchPasses } from './index.js';
 import { ensureString, sortLevelCredits, sqlLevelCountsForRanked, cdnSqlPrefixReplacements } from '@/misc/utils/Utility.js';
-import { hasFlag, wherePermission } from '@/misc/utils/auth/permissionUtils.js';
+import { isSuperAdminOrTranslatorRead, wherePermission } from '@/misc/utils/auth/permissionUtils.js';
 import { permissionFlags } from '@/config/constants.js';
 import Creator from '@/models/credits/Creator.js';
 import LevelCredit from '@/models/levels/LevelCredit.js';
@@ -58,7 +58,7 @@ router.get(
       };
 
       // For non-super-admins, filter deleted passes
-      if (!user || !hasFlag(user, permissionFlags.SUPER_ADMIN)) {
+      if (!isSuperAdminOrTranslatorRead(user, req.method)) {
         whereClause.isDeleted = false;
         whereClause.isHidden = false;
       }
@@ -72,7 +72,7 @@ router.get(
       // Check if pass is hidden and user is not the owner
       if (pass.isHidden && (!user || !user.playerId || pass.playerId !== user.playerId)) {
         // If user is not a super admin and doesn't own the pass, don't show it
-        if (!user || !hasFlag(user, permissionFlags.SUPER_ADMIN)) {
+        if (!isSuperAdminOrTranslatorRead(user, req.method)) {
           return res.json({count: 0, results: []});
         }
       }
@@ -289,7 +289,7 @@ router.get(
       if (
         !level ||
         ((level.isDeleted || level.isHidden) &&
-          (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN)))
+          !isSuperAdminOrTranslatorRead(req.user, req.method))
       ) {
         return res.status(404).json({ error: 'Level not found' });
       }
@@ -373,7 +373,7 @@ router.get(
       if (
         !level ||
         ((level.isDeleted || level.isHidden) &&
-          (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN)))
+          !isSuperAdminOrTranslatorRead(req.user, req.method))
       ) {
         return res.status(404).json({ error: 'Level not found' });
       }
@@ -460,13 +460,13 @@ router.get(
     try {
       const {levelId} = req.params;
       const level = await Level.findByPk(levelId);
-      if (!level || (level.isDeleted || level.isHidden) && (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN))) {
+      if (!level || (level.isDeleted || level.isHidden) && !isSuperAdminOrTranslatorRead(req.user, req.method)) {
         return res.status(404).json({error: 'Level not found'});
       }
 
       const parsedLevelId = parseInt(levelId);
       const includeHiddenRequested = req.query.includeHidden === '1' || req.query.includeHidden === 'true';
-      const isSuperAdmin = !!(req.user && hasFlag(req.user, permissionFlags.SUPER_ADMIN));
+      const isSuperAdmin = isSuperAdminOrTranslatorRead(req.user, req.method);
       const includeHiddenClears = includeHiddenRequested && isSuperAdmin;
 
       // Fetch passes
@@ -638,7 +638,7 @@ router.get(
         limit,
         sort: sortStr,
         seed,
-      }, userPlayerId, hasFlag(req.user, permissionFlags.SUPER_ADMIN));
+      }, userPlayerId, isSuperAdminOrTranslatorRead(req.user, req.method));
 
       let results = result.results || [];
       if (withLikeState === 'true' && req.user?.id && results.length > 0) {

@@ -20,6 +20,10 @@ import {
   stageTranslationDocuments,
 } from '@/server/services/core/FrontendContentService.js';
 import {listTranslationContributorsByLanguage} from '@/server/services/translations/translationContributors.js';
+import {
+  formatTranslationKeyTree,
+  getTranslationLeafValue,
+} from '@/misc/utils/translationKeyTree.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -182,10 +186,17 @@ router.post(
           const extra = uploadedKeys.filter(key => !enKeys.includes(key));
 
           if (missing.length > 0) {
-            missingKeys[relativePath] = missing;
+            missingKeys[relativePath] = formatTranslationKeyTree(
+              missing.map(path => ({
+                path,
+                value: getTranslationLeafValue(enContent, path),
+              })),
+            );
           }
           if (extra.length > 0) {
-            extraKeys[relativePath] = extra;
+            extraKeys[relativePath] = formatTranslationKeyTree(extra, {
+              includeValues: false,
+            });
           }
         });
 

@@ -63,6 +63,7 @@ import type {
 import { AnnouncementDeliveryTracker } from '@/server/services/discord/AnnouncementDeliveryTracker.js';
 import { AnnouncementJobService } from '@/server/services/announcements/AnnouncementJobService.js';
 import { canAccessAnnouncementKind } from '@/misc/utils/auth/announcementAccess.js';
+import { allowsTranslatorStaffRead } from '@/misc/utils/auth/permissionUtils.js';
 import LevelAnnouncementQueue from '@/models/levels/LevelAnnouncementQueue.js';
 import { isWebhookRateLimitError } from '@/misc/webhook/index.js';
 
@@ -977,7 +978,10 @@ router.get(
       ) {
         return res.status(400).json({ error: 'kind must be pass, level, rerate, curation, or curation_rerate' });
       }
-      if (!canAccessAnnouncementKind(req.user, kind)) {
+      if (
+        !canAccessAnnouncementKind(req.user, kind)
+        && !allowsTranslatorStaffRead(req.user, req.method)
+      ) {
         return res.status(403).json({ error: 'Super admin access required' });
       }
       const snapshot = await AnnouncementJobService.getSnapshot(kind);

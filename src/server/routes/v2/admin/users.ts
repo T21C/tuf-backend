@@ -28,12 +28,13 @@ const STAFF_ROLE_FLAGS: Record<string, bigint> = {
   curator: permissionFlags.CURATOR,
   headcurator: permissionFlags.HEAD_CURATOR,
   submissionmanager: permissionFlags.SUBMISSION_MANAGER,
+  translator: permissionFlags.TRANSLATOR,
 };
 
 const VALID_STAFF_ROLES = Object.keys(STAFF_ROLE_FLAGS);
 
 const STAFF_ROLE_ERROR =
-  'Valid role (rater/superadmin/curator/headcurator/submissionmanager) is required';
+  'Valid role (rater/superadmin/curator/headcurator/submissionmanager/translator) is required';
 
 const STAFF_LIST_FLAGS = [
   permissionFlags.RATER,
@@ -41,6 +42,7 @@ const STAFF_LIST_FLAGS = [
   permissionFlags.CURATOR,
   permissionFlags.HEAD_CURATOR,
   permissionFlags.SUBMISSION_MANAGER,
+  permissionFlags.TRANSLATOR,
 ];
 
 function serializeStaffUser(user: User) {
@@ -54,6 +56,7 @@ function serializeStaffUser(user: User) {
     isCurator: hasFlag(user, permissionFlags.CURATOR),
     isHeadCurator: hasFlag(user, permissionFlags.HEAD_CURATOR),
     isSubmissionManager: hasFlag(user, permissionFlags.SUBMISSION_MANAGER),
+    isTranslator: hasFlag(user, permissionFlags.TRANSLATOR),
     permissionFlags: user.permissionFlags.toString(),
     playerId: user.playerId,
     player: user.player,
@@ -93,7 +96,7 @@ const requireGrantRole = (req: Request, res: Response, next: NextFunction) => {
   if (role === 'curator') {
     return Auth.headCurator()(req, res, next);
   }
-  if (role === 'headcurator' || role === 'rater' || role === 'submissionmanager') {
+  if (role === 'headcurator' || role === 'rater' || role === 'submissionmanager' || role === 'translator') {
     return Auth.superAdmin()(req, res, next);
   }
   if (role === 'superadmin') {
@@ -262,7 +265,7 @@ router.post(
 
       if (!username && !userId) {
         return res.status(400).json({
-          error: 'User ID or username and a valid role (rater/superadmin/curator/headcurator/submissionmanager) are required',
+          error: 'User ID or username and a valid role (rater/superadmin/curator/headcurator/submissionmanager/translator) are required',
         });
       }
       if (!VALID_STAFF_ROLES.includes(role)) {
@@ -326,7 +329,7 @@ router.post(
 
       if (!userId && !username) {
         return res.status(400).json({
-          error: 'User ID or username and a valid role (rater/superadmin/curator/headcurator/submissionmanager) are required',
+          error: 'User ID or username and a valid role (rater/superadmin/curator/headcurator/submissionmanager/translator) are required',
         });
       }
       if (!VALID_STAFF_ROLES.includes(role)) {

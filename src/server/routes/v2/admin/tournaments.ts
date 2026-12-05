@@ -45,7 +45,7 @@ import LevelCredit, {CreditRole} from '@/models/levels/LevelCredit.js';
 import Level from '@/models/levels/Level.js';
 import cdnService, {CdnError, respondWithCdnError} from '@/server/services/core/CdnService.js';
 import {getSequelizeForModelGroup} from '@/config/db.js';
-import {hasFlag} from '@/misc/utils/auth/permissionUtils.js';
+import {allowsTranslatorStaffRead, hasFlag} from '@/misc/utils/auth/permissionUtils.js';
 import {permissionFlags} from '@/config/constants.js';
 import {respondMysqlClientError} from '@/misc/utils/db/mysqlClientError.js';
 import {multipartFieldLimits} from '@/config/multerFieldLimits.js';
@@ -566,7 +566,11 @@ router.get(
       });
       if (!tournament) return res.status(404).json({error: 'Tournament not found'});
       const isSuperAdmin = hasFlag(req.user, permissionFlags.SUPER_ADMIN);
-      if (!isSuperAdmin && !canEditTournamentVisuals(req.user, tournament)) {
+      if (
+        !isSuperAdmin
+        && !canEditTournamentVisuals(req.user, tournament)
+        && !allowsTranslatorStaffRead(req.user, req.method)
+      ) {
         return res.status(403).json({error: 'Access denied'});
       }
       const owners = await loadTournamentOwners(tournament.ownerUserIds);
