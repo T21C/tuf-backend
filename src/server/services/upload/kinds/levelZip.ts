@@ -10,6 +10,8 @@ import { isPermissionBanActive } from '@/server/services/accounts/playerBanUtils
 import { SubmissionJobService } from '@/server/services/submissions/SubmissionJobService.js';
 import { shouldSkipEnqueue } from '@/server/services/submissions/submissionJobTypes.js';
 import {
+  LEVEL_ZIP_ACTIVE_SESSION_IDLE_MS,
+  LEVEL_ZIP_MAX_CONCURRENT_SESSIONS,
   LEVEL_ZIP_MAX_FILE_SIZE_BYTES,
 } from '@/server/services/upload/kinds/levelZipLimits.js';
 
@@ -43,6 +45,12 @@ export const LevelZipUploadKind: UploadKind<LevelZipMeta, LevelZipResult> = {
   maxFileSize: LEVEL_ZIP_MAX_FILE_SIZE_BYTES,
   chunkSize: { min: 64 * 1024, max: 16 * 1024 * 1024 },
   sessionTtlMs: 24 * 60 * 60 * 1000,
+  concurrency: {
+    maxActiveSessions: LEVEL_ZIP_MAX_CONCURRENT_SESSIONS,
+    idleMs: LEVEL_ZIP_ACTIVE_SESSION_IDLE_MS,
+    // Super admins replace level files in bulk; the cap only guards regular users.
+    isExempt: (req) => hasFlag(req.user, permissionFlags.SUPER_ADMIN),
+  },
 
   async validateInit({ req, meta: rawMeta }) {
     const user = req.user;

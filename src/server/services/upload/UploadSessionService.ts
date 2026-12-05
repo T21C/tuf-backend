@@ -21,7 +21,6 @@ import UploadSession, {
   type UploadSessionAttributes,
   type UploadSessionStatus,
 } from '@/models/upload/UploadSession.js';
-import { LEVEL_ZIP_MAX_CONCURRENT_SESSIONS } from '@/server/services/upload/kinds/levelZipLimits.js';
 
 /**
  * Per-kind configuration for chunked uploads.
@@ -43,6 +42,18 @@ export interface UploadKind<Meta = Record<string, unknown>, Result = Record<stri
   readonly sessionTtlMs?: number;
   /** Optional mime type allow-list; if present, `mimeType` must match. */
   readonly allowedMimeTypes?: readonly string[];
+  /**
+   * Optional per-user cap on in-progress (`uploading` / `assembling`) sessions of this kind,
+   * checked at `/init` before a new session is created. Resuming an existing session is not
+   * capped.
+   */
+  readonly concurrency?: {
+    readonly maxActiveSessions: number;
+    /** Sessions whose row was not touched within this window are treated as abandoned and not counted. */
+    readonly idleMs: number;
+    /** Return true to skip the cap for this caller. */
+    isExempt?(req: Request): boolean;
+  };
 
   /**
    * Validate the init payload and authorise the caller.
@@ -289,26 +300,28 @@ export async function createOrResumeSession(args: CreateSessionArgs): Promise<Cr
     }
   }
 
-  const id = crypto.randomUUID();
-  const workspaceDir = sessionWorkspaceDir(kind, id);
-  await fs.promises.mkdir(chunksDir(workspaceDir), { recursive: true });
-
-  if (kind.id === 'level-zip') {
+  if (kind.concurrency && !kind.concurrency.isExempt?.(req)) {
+    const now = Date.now();
     const activeCount = await UploadSession.count({
       where: {
         userId,
-        kind: 'level-zip',
+        kind: kind.id,
         status: { [Op.in]: ['uploading', 'assembling'] as UploadSessionStatus[] },
-        expiresAt: { [Op.gt]: new Date() },
+        expiresAt: { [Op.gt]: new Date(now) },
+        updatedAt: { [Op.gt]: new Date(now - kind.concurrency.idleMs) },
       },
     });
-    if (activeCount >= LEVEL_ZIP_MAX_CONCURRENT_SESSIONS) {
+    if (activeCount >= kind.concurrency.maxActiveSessions) {
       throw new UploadError(
         429,
-        'Too many active level zip uploads. Complete or cancel an existing upload first.',
+        'Too many active uploads. Complete or cancel an existing upload first.',
       );
     }
   }
+
+  const id = crypto.randomUUID();
+  const workspaceDir = sessionWorkspaceDir(kind, id);
+  await fs.promises.mkdir(chunksDir(workspaceDir), { recursive: true });
 
   const session = await UploadSession.create({
     id,

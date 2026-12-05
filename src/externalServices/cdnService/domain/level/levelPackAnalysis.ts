@@ -9,7 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import LevelDict from 'adofai-lib';
 import {
-    detectArchiveFormat,
+    detectArchiveFormatFromFile,
     getArchiveExtension,
     getArchiveMimeType,
     extractLevelPackPayload as archiveExtractLevelPackPayload,
@@ -229,7 +229,7 @@ export async function analyzeLevelPackArchive(
     const signal = options.signal;
     const originalFilename =
         options.originalFilename ?? path.basename(archiveFilePath);
-    const detectedFormat = detectArchiveFormat(originalFilename) || detectArchiveFormat(archiveFilePath) || 'zip';
+    const detectedFormat = detectArchiveFormatFromFile(archiveFilePath, originalFilename) || 'zip';
     const archiveContentType = getArchiveMimeType(detectedFormat);
     const archiveSize = (await fs.promises.stat(archiveFilePath)).size;
 
