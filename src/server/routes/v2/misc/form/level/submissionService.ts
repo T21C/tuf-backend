@@ -28,7 +28,7 @@ import {
   jobProgressService,
 } from '@/server/services/core/JobProgressService.js';
 
-import { formError } from '../shared/errors.js';
+import { FormError, formError } from '../shared/errors.js';
 import { parseAndSanitizeLevelForm, type LevelFormSanitised } from './dto.js';
 import { applyResolvedVideoLinkToPayload } from '../shared/videoUrl.js';
 import { computeEvidenceRequirements, validateLevelReferences } from './referenceCheck.js';
@@ -175,6 +175,9 @@ export async function createLevelSubmission(
         if (err.status === 404) throw formError.notFound(err.message);
         if (err.status === 409) {
           throw formError.conflict(err.message, { field: err.field, details: err.details });
+        }
+        if (err.status === 413) {
+          throw new FormError(413, err.message, { field: err.field, details: err.details });
         }
         throw formError.bad(err.message, { field: err.field, details: err.details });
       }

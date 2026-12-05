@@ -13,6 +13,7 @@ import { cancelSession as cancelUploadSession } from '@/server/services/upload/U
 import { SubmissionJobService } from '@/server/services/submissions/SubmissionJobService.js';
 import { shouldSkipEnqueue } from '@/server/services/submissions/submissionJobTypes.js';
 import { normalizeLevelDlLinkSnapshot } from '@/server/domain/levels/levelDlLinkSnapshot.js';
+import { LEVEL_SUBMISSION_ZIP_MAX_BYTES } from '@/server/services/upload/kinds/levelZipLimits.js';
 
 const submissionsSequelize = getSequelizeForModelGroup('submissions');
 
@@ -43,15 +44,17 @@ export function fileIdFromSubmissionDirectDl(directDL: string | null | undefined
 }
 
 /**
- * Upload buffer to CDN and swap `LevelSubmission.directDL`. No duration checks, Level
- * stats, tags, or webhooks. Optimistic concurrency on `directDL` + pending status.
+ * Upload a zip to CDN and swap `LevelSubmission.directDL`. `zipSource` is either an
+ * assembled chunked-upload path (streamed) or an in-memory buffer from a URL import.
+ * No duration checks, Level stats, tags, or webhooks. Optimistic concurrency on
+ * `directDL` + pending status.
  */
 export async function finalizeSubmissionZipUploadFromBuffer(params: {
   req: Request;
   res: Response | null;
   submissionId: number;
   expectedDirectDL: string | null;
-  fileBuffer: Buffer;
+  zipSource: Buffer | string;
   encodedZipFileName: string;
   assembledFilePathToUnlink: string | null;
   uploadSession?: UploadSession | null;
@@ -63,7 +66,7 @@ export async function finalizeSubmissionZipUploadFromBuffer(params: {
     res,
     submissionId,
     expectedDirectDL,
-    fileBuffer,
+    zipSource,
     encodedZipFileName,
     assembledFilePathToUnlink,
     uploadSession,
@@ -120,8 +123,15 @@ export async function finalizeSubmissionZipUploadFromBuffer(params: {
       });
     }
 
+    const sourceBytes = typeof zipSource === 'string'
+      ? (await fs.promises.stat(zipSource)).size
+      : zipSource.length;
+    if (sourceBytes > LEVEL_SUBMISSION_ZIP_MAX_BYTES) {
+      throw { error: 'Submission zip exceeds the 1 GiB limit', code: 413 };
+    }
+
     const uploadResult = await cdnService.uploadLevelZip(
-      fileBuffer,
+      zipSource,
       encodedZipFileName,
       uploadJobId || randomUUID(),
     );

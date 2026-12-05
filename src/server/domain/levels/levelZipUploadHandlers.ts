@@ -18,15 +18,11 @@ import {
 import { permissionFlags } from '@/config/constants.js';
 import { hasFlag } from '@/misc/utils/auth/permissionUtils.js';
 import { logLevelTargetUpdateHook, logLevelFileDeleteHook } from '@/server/routes/v2/webhooks/misc.js';
+import {asZipUrlDownloadFailure} from '@/misc/utils/data/levelZipFromUrl.js';
 import {
-  asZipUrlDownloadFailure,
-  downloadZipFromUrl,
-  isValidHttpUrl,
-} from '@/misc/utils/data/levelZipFromUrl.js';
-import {
-  downloadSteamWorkshopItemToZipBuffer,
-  parseSteamWorkshopPublishedFileId,
-} from '@/misc/utils/data/steamWorkshopLevelZip.js';
+  classifyLevelZipUserLink,
+  loadLevelZipBufferFromUserLink,
+} from '@/misc/utils/data/levelZipUserLink.js';
 import {
   adjustPassesForMidspinChange,
   applyLevelChartStatsFromCdn,
@@ -289,13 +285,7 @@ export async function handlePostLevelZipUploadFromUrl(req: Request, res: Respons
     if (!trimmed) {
       throw { error: 'Missing url', code: 400 };
     }
-    const workshopPublishedFileId = parseSteamWorkshopPublishedFileId(trimmed);
-    if (!workshopPublishedFileId && !isValidHttpUrl(trimmed)) {
-      throw { error: 'Invalid download URL', code: 400 };
-    }
-    if (isValidHttpUrl(trimmed) && isCdnUrl(trimmed)) {
-      throw { error: 'URL must not point to the site CDN', code: 400 };
-    }
+    const linkKind = classifyLevelZipUserLink(trimmed);
 
     const { expectedDlLink, canEdit, encodedZipFileName } = await sequelize.transaction(async (t) => {
       const level = await Level.findByPk(levelId, { transaction: t, lock: t.LOCK.UPDATE });
@@ -327,7 +317,7 @@ export async function handlePostLevelZipUploadFromUrl(req: Request, res: Respons
           kind: 'level_upload',
           phase: 'downloading_remote',
           percent: 0,
-          message: workshopPublishedFileId ? 'Starting Steam Workshop download' : 'Starting download',
+          message: linkKind === 'workshop' ? 'Starting Steam Workshop download' : 'Starting download',
           meta: {
             levelId,
             source: 'upload_from_url',
@@ -377,16 +367,9 @@ export async function handlePostLevelZipUploadFromUrl(req: Request, res: Respons
 
     let fileBuffer: Buffer;
     try {
-      if (workshopPublishedFileId) {
-        fileBuffer = await downloadSteamWorkshopItemToZipBuffer(workshopPublishedFileId, {
-          onProgress: ({ loaded, total, percent }) =>
-            emitDownloadProgress(loaded, total, percent),
-        });
-      } else {
-        fileBuffer = await downloadZipFromUrl(trimmed, {
-          onProgress: ({ loaded, total, percent }) => emitDownloadProgress(loaded, total, percent),
-        });
-      }
+      fileBuffer = await loadLevelZipBufferFromUserLink(trimmed, {
+        onProgress: ({ loaded, total, percent }) => emitDownloadProgress(loaded, total, percent),
+      });
     } catch (downloadErr: unknown) {
       const fail = asZipUrlDownloadFailure(downloadErr);
       if (fail.code >= 400 && fail.code < 600) {

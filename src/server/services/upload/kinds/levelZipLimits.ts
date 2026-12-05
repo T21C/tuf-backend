@@ -6,6 +6,21 @@ const GIB = 1024 * 1024 * 1024;
  */
 export const LEVEL_ZIP_MAX_FILE_SIZE_BYTES = 12 * GIB;
 
+/**
+ * Level submissions (new submission and replacing a pending submission zip) assemble
+ * through the chunked uploader, then the assembled file is streamed to CDN.
+ * 1 GiB is the cap for that path. Level-file replacement on an existing level stays
+ * at {@link LEVEL_ZIP_MAX_FILE_SIZE_BYTES}.
+ */
+export const LEVEL_SUBMISSION_ZIP_MAX_BYTES = GIB;
+
+/**
+ * Transfer ceiling for URL and Workshop imports. Those paths still buffer the archive
+ * in the API process. Chunked submission uploads use {@link LEVEL_SUBMISSION_ZIP_MAX_BYTES}
+ * and do not pass through this buffer.
+ */
+export const LEVEL_ZIP_IMPORT_MAX_BYTES = 1000 * 1024 * 1024;
+
 /** Max simultaneous in-progress level-zip sessions per user (uploading/assembling). */
 export const LEVEL_ZIP_MAX_CONCURRENT_SESSIONS = 3;
 

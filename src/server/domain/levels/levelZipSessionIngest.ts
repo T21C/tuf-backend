@@ -11,6 +11,7 @@ import { CDN_CONFIG } from '@/externalServices/cdnService/config.js';
 import { cleanUpCdnFile } from '@/server/routes/v2/misc/form/shared/cdnCleanup.js';
 import { isUuidJobId, jobProgressService } from '@/server/services/core/JobProgressService.js';
 import { logger } from '@/server/services/core/LoggerService.js';
+import { LEVEL_SUBMISSION_ZIP_MAX_BYTES } from '@/server/services/upload/kinds/levelZipLimits.js';
 
 export type LevelZipSessionPurpose = 'submission' | 'levelRequest';
 
@@ -176,6 +177,9 @@ export async function ingestOwnedLevelZip(input: {
   let uploadedFileId: string | null = null;
   try {
     resolved = await resolveOwnedLevelZipSession(input.uploadSessionId, input.userId, input.purpose);
+    if (input.purpose === 'submission' && resolved.declaredSize > LEVEL_SUBMISSION_ZIP_MAX_BYTES) {
+      throw sessionError(413, 'Submission zip exceeds the 1 GiB limit');
+    }
     if (uploadJobId) {
       await jobProgressService
         .patchTrusted(uploadJobId, {
