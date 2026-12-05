@@ -20,8 +20,8 @@ void test('profile and badge grids count unique levels, WF passes and hidden pas
       (5,8,12,0,1,1,1),(6,8,13,0,0,1,1),(7,9,12,0,0,1,1);
   `);
   const counts = db.prepare(playerDifficultyCountsSql);
-  const publicResult = {diffId: 1, diffType: 'PGU', cnt: 3, cntNoDupes: 2, cntWf: 1, cntWfpp: 1};
-  const hiddenResult = {diffId: 2, diffType: 'SPECIAL', cnt: 1, cntNoDupes: 1, cntWf: 1, cntWfpp: 1};
+  const publicResult = {diffId: 1, diffType: 'PGU', cnt: 3, cntNoDupes: 2, cntWf: 1, cntWfpp: 1, cntWfAndPp: 0};
+  const hiddenResult = {diffId: 2, diffType: 'SPECIAL', cnt: 1, cntNoDupes: 1, cntWf: 1, cntWfpp: 1, cntWfAndPp: 1};
   const rows = (playerId: number, includeHidden: number) =>
     counts.all({playerId, includeHidden}).map((row) => ({...row})).sort((a, b) => Number(a.diffId) - Number(b.diffId));
   assert.deepEqual(rows(8, 0), [publicResult]);

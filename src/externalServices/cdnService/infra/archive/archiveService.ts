@@ -162,21 +162,28 @@ export function getArchiveExtension(format: SupportedArchiveExt): string {
     return `.${format}`;
 }
 
+/** Enough to cover the tar `ustar` marker at offset 257. */
+const ARCHIVE_MAGIC_PEEK_BYTES = 512;
+
 /**
- * Peeks magic bytes so we do not rely on `.zip` in the path alone (temp names keep extensions).
+ * Detect the format of an archive on disk. Magic bytes win over any extension, so a RAR renamed
+ * to `.zip` is reported as `rar`. When the bytes are not recognised, the extension of
+ * `filenameHint` (the user-facing name) is used, then the extension of `archivePath` itself.
  *
  * `-mcu=on` / `-mcp=` are **ZIP-only** `-m` sub-switches. 7-Zip treats unknown `-m` parameters as
  * fatal for other formats — `7z x foo.rar … -mcu=on` exits with code 2 even when RAR support is
- * installed. Only append them when the archive is actually ZIP.
+ * installed. Only append them when this returns `zip`.
  */
-function extractFormatWithMagicPeek(archivePath: string): SupportedArchiveExt | null {
-    const base = path.basename(archivePath);
+export function detectArchiveFormatFromFile(
+    archivePath: string,
+    filenameHint?: string
+): SupportedArchiveExt | null {
     let peek: Buffer | undefined;
     try {
         const h = fs.openSync(archivePath, 'r');
         try {
-            const buf = Buffer.alloc(64);
-            const n = fs.readSync(h, buf, 0, 64, 0);
+            const buf = Buffer.alloc(ARCHIVE_MAGIC_PEEK_BYTES);
+            const n = fs.readSync(h, buf, 0, ARCHIVE_MAGIC_PEEK_BYTES, 0);
             peek = buf.subarray(0, n);
         } finally {
             fs.closeSync(h);
@@ -184,7 +191,8 @@ function extractFormatWithMagicPeek(archivePath: string): SupportedArchiveExt | 
     } catch {
         peek = undefined;
     }
-    return detectArchiveFormat(base, peek);
+    const base = path.basename(archivePath);
+    return detectArchiveFormat(filenameHint || base, peek) || (filenameHint ? detectArchiveFormat(base) : null);
 }
 
 /**
@@ -212,7 +220,7 @@ function utf8ZipNameArgsForCreate(): string[] {
  *    we fall back to 7-Zip's default behaviour rather than risk a wrong override.
  */
 async function zipReadEncodingArgs(archivePath: string): Promise<string[]> {
-    if (extractFormatWithMagicPeek(archivePath) !== 'zip') return [];
+    if (detectArchiveFormatFromFile(archivePath) !== 'zip') return [];
 
     let detection;
     try {

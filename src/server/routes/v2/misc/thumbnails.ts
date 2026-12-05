@@ -23,7 +23,7 @@ import { LevelPack, LevelPackItem } from '@/models/packs/index.js';
 import { User } from '@/models/index.js';
 import CdnService from '@/server/services/core/CdnService.js';
 import { logger } from '@/server/services/core/LoggerService.js';
-import { clampFloat, escapeHtml, formatCredits, selectIconSize } from '@/misc/utils/Utility.js';
+import { clampFloat, creatorTeamLabel, escapeHtml, formatCredits, selectIconSize } from '@/misc/utils/Utility.js';
 import { htmlToPng, formatAxiosError } from './media.js';
 import { formatNumber } from '@/server/routes/v2/webhooks/embeds.js';
 import dotenv from 'dotenv';
@@ -438,16 +438,16 @@ const handleLevelStyleThumbnail = async (req: Request, res: Response) => {
           const charters = formatCredits(level.charters);
           const vfxers = formatCredits(level.vfxers);
 
-          const firstRow = level.teamObject ? 'By ' + level.teamObject.name :
-            charters ?
-            'Chart: ' + charters
-            :
-              charters
+          const teamLabel = creatorTeamLabel(level);
+          const firstRow = teamLabel
+            ? 'By ' + teamLabel
+            : charters
+              ? 'Chart: ' + charters
+              : charters;
 
-          const secondRow = !level.teamObject
-          && vfxers && charters
-          ? 'VFX: ' + vfxers
-          : '';
+          const secondRow = !teamLabel && vfxers && charters
+            ? 'VFX: ' + vfxers
+            : '';
 
           const curationRow = (level as { curations?: Curation[] }).curations?.[0];
           const HIDDEN_CURATION_ARC_TYPE_NAMES = new Set(['C0', 'V0']);

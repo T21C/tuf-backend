@@ -606,11 +606,13 @@ router.get(
       typeof esLevelDoc?.uniqueClears === 'number' ? esLevelDoc.uniqueClears : null;
 
     // Assemble the level object with all related data
+    const teamName = typeof teamObject?.name === 'string' ? teamObject.name.trim() : '';
     const assembledLevel = {
       ...level.toJSON(),
       difficulty,
       aliases,
       levelCredits: sortLevelCredits(levelCredits),
+      team: teamName || null,
       teamObject,
       curations: visibleCurations.map((c) => serializeCurationJson(c)),
       curation: themeCuration ? serializeCurationJson(themeCuration) : null,

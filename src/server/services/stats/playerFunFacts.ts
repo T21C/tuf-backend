@@ -90,6 +90,7 @@ export async function computePlayerFunFacts(
     clearsByDifficultyNoDupes: {},
     worldsFirstByDifficulty: {},
     worldsFirstPPByDifficulty: {},
+    worldsFirstAndPpByDifficulty: {},
     clearsByDifficultyType: {...emptyClearsByDifficultyType()},
   };
 
@@ -300,6 +301,7 @@ export async function computePlayerFunFacts(
   const clearsByDifficultyNoDupes: Record<string, number> = {};
   const worldsFirstByDifficulty: Record<string, number> = {};
   const worldsFirstPPByDifficulty: Record<string, number> = {};
+  const worldsFirstAndPpByDifficulty: Record<string, number> = {};
   const clearsByDifficultyType = {...emptyClearsByDifficultyType()};
   for (const row of diffRows) {
     const diffId = String(Number(row.diffId) || 0);
@@ -307,6 +309,7 @@ export async function computePlayerFunFacts(
     const cntNoDupes = Number(row.cntNoDupes) || 0;
     const cntWf = Number(row.cntWf) || 0;
     const cntWfpp = Number(row.cntWfpp) || 0;
+    const cntWfAndPp = Number(row.cntWfAndPp) || 0;
     clearsByDifficulty[diffId] = (clearsByDifficulty[diffId] || 0) + cnt;
     clearsByDifficultyNoDupes[diffId] =
       (clearsByDifficultyNoDupes[diffId] || 0) + cntNoDupes;
@@ -317,6 +320,10 @@ export async function computePlayerFunFacts(
     if (cntWfpp > 0) {
       worldsFirstPPByDifficulty[diffId] =
         (worldsFirstPPByDifficulty[diffId] || 0) + cntWfpp;
+    }
+    if (cntWfAndPp > 0) {
+      worldsFirstAndPpByDifficulty[diffId] =
+        (worldsFirstAndPpByDifficulty[diffId] || 0) + cntWfAndPp;
     }
     mergeDifficultyTypeCounts(clearsByDifficultyType, row.diffType as string, cnt);
   }
@@ -413,6 +420,7 @@ export async function computePlayerFunFacts(
     clearsByDifficultyNoDupes,
     worldsFirstByDifficulty,
     worldsFirstPPByDifficulty,
+    worldsFirstAndPpByDifficulty,
     clearsByDifficultyType: {...clearsByDifficultyType},
   };
 }
