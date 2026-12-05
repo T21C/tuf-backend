@@ -20,7 +20,7 @@ import { collectLevelzipAudioFactRows, writeLevelzipAudioFacts } from '../domain
 import {
     extractLevelPackPayload as archiveExtractLevelPackPayload,
     createZipFromFiles as archiveCreateZipFromFiles,
-    detectArchiveFormat,
+    detectArchiveFormatFromFile,
     getArchiveExtension,
     getArchiveMimeType,
     updateArchiveMembers as archiveUpdateArchiveMembers,
@@ -114,7 +114,7 @@ async function processArchiveFileInWorkspace(
     let bestBackupSize = -1;
 
     // Detect format up-front so we know which extension to preserve in storage and metadata.
-    let detectedFormat = detectArchiveFormat(originalFilename) || detectArchiveFormat(archiveFilePath) || 'zip';
+    let detectedFormat = detectArchiveFormatFromFile(archiveFilePath, originalFilename) || 'zip';
     let archiveContentType = getArchiveMimeType(detectedFormat);
 
     logger.debug('Starting archive file processing:', {

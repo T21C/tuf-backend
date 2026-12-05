@@ -39,14 +39,19 @@ ENV NODE_ENV=production \
     PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
     PUPPETEER_SKIP_DOWNLOAD=true
 
-RUN apt-get update \
+# Debian's p7zip-full ships without RAR decoders; they live in p7zip-rar (non-free).
+# Without them every .rar upload, and every RAR renamed to .zip, fails with "Unsupported Method".
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         chromium \
         default-mysql-client \
         fonts-noto-cjk \
         p7zip-full \
-    && rm -rf /var/lib/apt/lists/*
+        p7zip-rar \
+    && rm -rf /var/lib/apt/lists/* \
+    && 7z i | grep -q ' Rar5$'
 
 RUN groupadd --gid 10001 tuf \
     && useradd --uid 10001 --gid tuf --create-home --home-dir /home/tuf tuf \
