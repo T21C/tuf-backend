@@ -28,6 +28,7 @@ export type WorkspaceDomain =
   | 'translation-verify'
   | 'translation-download'
   | 'form-upload'
+  | 'url-import'
   | 'level-cache'
   | 'levels-route-modes'
   | 'levels-route-repack'

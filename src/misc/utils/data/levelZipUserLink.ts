@@ -1,14 +1,15 @@
 import {isCdnUrl} from '@/misc/utils/Utility.js';
 import {
-  downloadZipFromUrl,
+  downloadZipFromUrlToFile,
   type DownloadZipFromUrlOptions,
+  type LevelZipFileDownload,
 } from '@/misc/utils/data/levelZipFromUrl.js';
 import {
   inspectLevelZipFetchUrl,
   levelZipFetchRejectionMessage,
 } from '@/misc/utils/data/levelZipFetchPolicy.js';
 import {
-  downloadSteamWorkshopItemToZipBuffer,
+  downloadSteamWorkshopItemToZipFile,
   parseSteamWorkshopPublishedFileId,
 } from '@/misc/utils/data/steamWorkshopLevelZip.js';
 
@@ -35,15 +36,20 @@ export function classifyLevelZipUserLink(raw: string): LevelZipUserLinkKind {
   return 'url';
 }
 
-export async function loadLevelZipBufferFromUserLink(
+/**
+ * Fetch a user-supplied download or Workshop link into `destPath`.
+ * The archive is streamed to disk; callers then stream that file to CDN.
+ */
+export async function loadLevelZipToFile(
   raw: string,
+  destPath: string,
   options?: DownloadZipFromUrlOptions,
-): Promise<Buffer> {
+): Promise<LevelZipFileDownload> {
   const trimmed = raw.trim();
   const workshopId = parseSteamWorkshopPublishedFileId(trimmed);
   if (workshopId) {
-    return downloadSteamWorkshopItemToZipBuffer(workshopId, options);
+    return downloadSteamWorkshopItemToZipFile(workshopId, destPath, options);
   }
   classifyLevelZipUserLink(trimmed);
-  return downloadZipFromUrl(trimmed, options);
+  return downloadZipFromUrlToFile(trimmed, destPath, options);
 }

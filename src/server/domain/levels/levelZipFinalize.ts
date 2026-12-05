@@ -19,6 +19,7 @@ import { tagAssignmentService } from '@/server/services/data/TagAssignmentServic
 import { logLevelFileUploadHook, logLevelFileUpdateHook } from '@/server/routes/v2/webhooks/misc.js';
 import { compareDurations, formatDurationMismatchMessage } from '@/server/domain/levels/levelZipDurationCompare.js';
 import { normalizeLevelDlLinkSnapshot } from '@/server/domain/levels/levelDlLinkSnapshot.js';
+import { removeLevelZipImportArtifact } from '@/server/domain/levels/levelZipImportWorkspace.js';
 import {
   chartStatsFromLevel,
   classifyPreviousSource,
@@ -43,7 +44,8 @@ export async function finalizeLevelZipUploadFromBuffer(params: {
   levelId: number;
   /** Normalised snapshot from the authorisation transaction (null = no link). */
   expectedDlLink: string | null;
-  fileBuffer: Buffer;
+  /** Assembled chunked-upload path, URL-import path, or (scripts) an in-memory buffer. */
+  zipSource: Buffer | string;
   encodedZipFileName: string;
   assembledFilePathToUnlink: string | null;
   /** If set, the session row (and its workspace) is destroyed after successful finalisation. */
@@ -58,7 +60,7 @@ export async function finalizeLevelZipUploadFromBuffer(params: {
     res,
     levelId,
     expectedDlLink,
-    fileBuffer,
+    zipSource,
     encodedZipFileName,
     assembledFilePathToUnlink,
     uploadSession,
@@ -119,7 +121,9 @@ export async function finalizeLevelZipUploadFromBuffer(params: {
       });
     }
 
-    const uploadResult = await cdnService.uploadLevelZip(fileBuffer, encodedZipFileName, uploadJobId || randomUUID());
+    const zipSizeBytes =
+      typeof zipSource === 'string' ? (await fs.promises.stat(zipSource)).size : zipSource.length;
+    const uploadResult = await cdnService.uploadLevelZip(zipSource, encodedZipFileName, uploadJobId || randomUUID());
 
     // Validate that chart gameplay hasn't changed by comparing durations
     if (!hasFlag(req.user, permissionFlags.SUPER_ADMIN) && canEdit && levelSnapshot.clears > 0) {
@@ -195,7 +199,7 @@ export async function finalizeLevelZipUploadFromBuffer(params: {
       } catch (validationError: any) {
         if (assembledFilePathToUnlink) {
           try {
-            await fs.promises.unlink(assembledFilePathToUnlink);
+            await removeLevelZipImportArtifact(assembledFilePathToUnlink);
           } catch (unlinkError: any) {
             if (unlinkError.code !== 'ENOENT') {
               logger.warn('Failed to clean up assembled file after validation failure:', unlinkError);
@@ -215,7 +219,7 @@ export async function finalizeLevelZipUploadFromBuffer(params: {
 
     if (assembledFilePathToUnlink) {
       try {
-        await fs.promises.unlink(assembledFilePathToUnlink);
+        await removeLevelZipImportArtifact(assembledFilePathToUnlink);
       } catch (unlinkError: any) {
         if (unlinkError.code !== 'ENOENT') {
           logger.warn('Failed to clean up assembled file:', unlinkError);
@@ -291,7 +295,7 @@ export async function finalizeLevelZipUploadFromBuffer(params: {
       const snapshot = {
         newFileId: uploadResult.fileId,
         zipFilename: encodedZipFileName,
-        zipSizeBytes: fileBuffer.length,
+        zipSizeBytes,
         uploadSource,
         files,
         newChartStats: chartStatsFromLevel(afterStats),

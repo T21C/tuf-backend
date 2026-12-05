@@ -21,8 +21,10 @@ import { logLevelTargetUpdateHook, logLevelFileDeleteHook } from '@/server/route
 import {asZipUrlDownloadFailure} from '@/misc/utils/data/levelZipFromUrl.js';
 import {
   classifyLevelZipUserLink,
-  loadLevelZipBufferFromUserLink,
+  loadLevelZipToFile,
 } from '@/misc/utils/data/levelZipUserLink.js';
+import { createLevelZipImportArchive } from '@/server/domain/levels/levelZipImportWorkspace.js';
+import { LEVEL_ZIP_MAX_FILE_SIZE_BYTES } from '@/server/services/upload/kinds/levelZipLimits.js';
 import {
   adjustPassesForMidspinChange,
   applyLevelChartStatsFromCdn,
@@ -37,7 +39,7 @@ import { encodeLevelZipFilenameForCdn } from '@/server/domain/levels/levelZipFil
 import { finalizeLevelZipUploadFromBuffer } from '@/server/domain/levels/levelZipFinalize.js';
 import {
   isAssembledZipMissingError,
-  readAssembledLevelZipFromPath,
+  assertAssembledLevelZipReadable,
 } from '@/server/domain/levels/levelZipUploadRead.js';
 import { activeLevelZipFinalizeByLevelId } from '@/server/domain/levels/levelZipUploadConcurrency.js';
 
@@ -127,16 +129,13 @@ export async function handlePostLevelZipUpload(req: Request, res: Response): Pro
       };
     }
 
-    const runFinalizeOnce = async (response: Response | null, preloadedZipBuffer?: Buffer) => {
-      const fileBuffer =
-        preloadedZipBuffer ?? (await readAssembledLevelZipFromPath(assembledFilePath));
-
+    const runFinalizeOnce = async (response: Response | null) => {
       await finalizeLevelZipUploadFromBuffer({
         req,
         res: response,
         levelId,
         expectedDlLink,
-        fileBuffer,
+        zipSource: assembledFilePath,
         encodedZipFileName,
         assembledFilePathToUnlink: null,
         uploadSession,
@@ -154,15 +153,14 @@ export async function handlePostLevelZipUpload(req: Request, res: Response): Pro
             kind: 'level_upload',
             phase: 'queued',
             percent: 0,
-            message: 'Reading assembled zip…',
+            message: 'Preparing upload…',
             meta: { levelId, source: 'level_edit', stage: 'prepare' },
           })
           .catch(() => undefined);
       }
 
-      let zipSnapshot: Buffer;
       try {
-        zipSnapshot = await readAssembledLevelZipFromPath(assembledFilePath);
+        await assertAssembledLevelZipReadable(assembledFilePath);
       } catch (readErr) {
         activeLevelZipFinalizeByLevelId.delete(levelId);
         const missing = isAssembledZipMissingError(readErr);
@@ -190,7 +188,7 @@ export async function handlePostLevelZipUpload(req: Request, res: Response): Pro
 
       void (async () => {
         try {
-          await runFinalizeOnce(null, zipSnapshot);
+          await runFinalizeOnce(null);
         } catch (err: unknown) {
           if (httpStatusFromHandlerError(err) >= 500) {
             logger.error('Async level zip finalise failed', {
@@ -365,12 +363,16 @@ export async function handlePostLevelZipUploadFromUrl(req: Request, res: Respons
         .catch(() => undefined);
     };
 
-    let fileBuffer: Buffer;
+    const importArchive = await createLevelZipImportArchive();
+    let downloadedBytes = 0;
     try {
-      fileBuffer = await loadLevelZipBufferFromUserLink(trimmed, {
+      const downloaded = await loadLevelZipToFile(trimmed, importArchive.archivePath, {
         onProgress: ({ loaded, total, percent }) => emitDownloadProgress(loaded, total, percent),
+        maxBytes: LEVEL_ZIP_MAX_FILE_SIZE_BYTES,
       });
+      downloadedBytes = downloaded.bytes;
     } catch (downloadErr: unknown) {
+      await importArchive.cleanup();
       const fail = asZipUrlDownloadFailure(downloadErr);
       if (fail.code >= 400 && fail.code < 600) {
         logger.debug('upload-from-url: download failed', { code: fail.code, error: fail.error });
@@ -390,29 +392,38 @@ export async function handlePostLevelZipUploadFromUrl(req: Request, res: Respons
             levelId,
             source: 'upload_from_url',
             stage: 'download',
-            downloadBytes: fileBuffer.length,
-            downloadTotal: fileBuffer.length,
+            downloadBytes: downloadedBytes,
+            downloadTotal: downloadedBytes,
           },
         })
         .catch(() => undefined);
     }
 
+    const runUrlFinalize = async (response: Response | null) => {
+      try {
+        await finalizeLevelZipUploadFromBuffer({
+          req,
+          res: response,
+          levelId,
+          expectedDlLink,
+          zipSource: importArchive.archivePath,
+          encodedZipFileName,
+          assembledFilePathToUnlink: importArchive.archivePath,
+          canEdit,
+          uploadJobId,
+          uploadJobMeta: { source: 'upload_from_url', stage: 'cdn' },
+        });
+      } catch (err) {
+        await importArchive.cleanup();
+        throw err;
+      }
+    };
+
     if (uploadJobId) {
       activeLevelZipFinalizeByLevelId.set(levelId, uploadJobId);
       void (async () => {
         try {
-          await finalizeLevelZipUploadFromBuffer({
-            req,
-            res: null,
-            levelId,
-            expectedDlLink,
-            fileBuffer,
-            encodedZipFileName,
-            assembledFilePathToUnlink: null,
-            canEdit,
-            uploadJobId,
-            uploadJobMeta: { source: 'upload_from_url', stage: 'cdn' },
-          });
+          await runUrlFinalize(null);
         } catch (err: unknown) {
           if (httpStatusFromHandlerError(err) >= 500) {
             logger.error('Async upload-from-url finalise failed', {
@@ -436,18 +447,7 @@ export async function handlePostLevelZipUploadFromUrl(req: Request, res: Respons
 
     activeLevelZipFinalizeByLevelId.set(levelId, 'sync');
     try {
-      await finalizeLevelZipUploadFromBuffer({
-        req,
-        res,
-        levelId,
-        expectedDlLink,
-        fileBuffer,
-        encodedZipFileName,
-        assembledFilePathToUnlink: null,
-        canEdit,
-        uploadJobId,
-        uploadJobMeta: { source: 'upload_from_url', stage: 'cdn' },
-      });
+      await runUrlFinalize(res);
     } finally {
       activeLevelZipFinalizeByLevelId.delete(levelId);
     }

@@ -177,13 +177,12 @@ async function processLevel(
             throw new Error(`Level ${levelId} disappeared during pitch backfill`);
         }
 
-        const strippedBuffer = await fs.promises.readFile(result.archivePath);
         await finalizeLevelZipUploadFromBuffer({
             req: {user: actor} as unknown as Request,
             res: null,
             levelId: fresh.id,
             expectedDlLink: normalizeLevelDlLinkSnapshot(fresh.dlLink),
-            fileBuffer: strippedBuffer,
+            zipSource: result.archivePath,
             encodedZipFileName: encodeLevelZipFilenameForCdn(fresh),
             assembledFilePathToUnlink: null,
             uploadSession: null,

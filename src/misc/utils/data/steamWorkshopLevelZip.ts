@@ -5,7 +5,9 @@ import {
   asZipUrlDownloadFailure,
   LEVEL_ZIP_IMPORT_MAX_BYTES,
   normalizeZipUrlDownloadError,
+  pipeLimitedStreamToFile,
   readUrlWithLevelZipPolicy,
+  type LevelZipFileDownload,
   type ZipUrlDownloadProgress,
 } from '@/misc/utils/data/levelZipFromUrl.js';
 import { logger } from '@/server/services/core/LoggerService.js';
@@ -67,12 +69,13 @@ export function parseSteamWorkshopPublishedFileId(input: string): string | null 
 
 export type SteamWorkshopDownloadPhase = 'agent';
 
-export type DownloadSteamWorkshopItemToZipBufferOptions = {
+export type DownloadSteamWorkshopItemToZipFileOptions = {
   signal?: AbortSignal;
   /** Fires once before the HTTP request is sent (e.g. “waiting for agent”). */
   onPhase?: (phase: SteamWorkshopDownloadPhase) => void | Promise<void>;
   /** Bytes received while reading the agent’s zip response (same shape as direct URL import). */
   onProgress?: (p: ZipUrlDownloadProgress) => void | Promise<void>;
+  maxBytes?: number;
 };
 
 function agentTimeoutMs(): number {
@@ -346,68 +349,15 @@ async function readStreamToBufferLimit(stream: Readable, maxBytes: number): Prom
   return Buffer.concat(chunks);
 }
 
-async function readZipStreamWithProgress(
-  stream: Readable,
-  options: {
-    totalHint: number;
-    maxBytes: number;
-    signal?: AbortSignal;
-    onProgress?: (p: ZipUrlDownloadProgress) => void | Promise<void>;
-  },
-): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let loaded = 0;
-  let total = options.totalHint;
-
-  const onAbort = () => {
-    stream.destroy();
-  };
-  if (options.signal) {
-    if (options.signal.aborted) {
-      onAbort();
-      throw { error: 'Steam Workshop download was cancelled', code: 499 };
-    }
-    options.signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  try {
-    for await (const chunk of stream) {
-      if (options.signal?.aborted) {
-        throw { error: 'Steam Workshop download was cancelled', code: 499 };
-      }
-      const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-      loaded += b.length;
-      if (loaded > options.maxBytes) {
-        throw { error: 'Downloaded workshop zip exceeds maximum allowed size', code: 400 };
-      }
-      chunks.push(b);
-      const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-      await options.onProgress?.({ loaded, total, percent });
-    }
-  } finally {
-    if (options.signal) {
-      options.signal.removeEventListener('abort', onAbort);
-    }
-  }
-
-  const buf = Buffer.concat(chunks);
-  if (total === 0 && buf.length > 0) {
-    await options.onProgress?.({ loaded: buf.length, total: buf.length, percent: 100 });
-  } else if (total > 0 && loaded >= total) {
-    await options.onProgress?.({ loaded, total, percent: 100 });
-  }
-
-  return buf;
-}
-
 /**
  * Ask steam-workshop-agent for a store-mode zip of the workshop item.
- * Archive checks happen in CDN ingest, the same route a chunked upload uses.
+ * The zip is streamed to `destPath`. Archive checks happen in CDN ingest.
  */
-export async function downloadSteamWorkshopItemToZipBuffer(
+export async function downloadSteamWorkshopItemToZipFile(
   publishedFileId: string,
-  options?: DownloadSteamWorkshopItemToZipBufferOptions,
-): Promise<Buffer> {
+  destPath: string,
+  options?: DownloadSteamWorkshopItemToZipFileOptions,
+): Promise<LevelZipFileDownload> {
   if (!/^\d+$/.test(publishedFileId)) {
     throw { error: 'Invalid Steam Workshop item id', code: 400 };
   }
@@ -453,7 +403,7 @@ export async function downloadSteamWorkshopItemToZipBuffer(
     const res = await axios.post<Readable>(url, body, {
       responseType: 'stream',
       timeout: agentTimeoutMs(),
-      maxContentLength: LEVEL_ZIP_IMPORT_MAX_BYTES,
+      maxContentLength: options?.maxBytes ?? LEVEL_ZIP_IMPORT_MAX_BYTES,
       maxBodyLength: 65536,
       maxRedirects: 0,
       proxy: false,
@@ -490,26 +440,29 @@ export async function downloadSteamWorkshopItemToZipBuffer(
     const totalFromHeader = parseContentLength(res.headers as Record<string, unknown>);
     await options?.onProgress?.({ loaded: 0, total: totalFromHeader, percent: 0 });
 
-    const buf = await readZipStreamWithProgress(res.data, {
+    const maxBytes = options?.maxBytes ?? LEVEL_ZIP_IMPORT_MAX_BYTES;
+    const written = await pipeLimitedStreamToFile(res.data, destPath, {
+      maxBytes,
       totalHint: totalFromHeader,
-      maxBytes: LEVEL_ZIP_IMPORT_MAX_BYTES,
       signal: options?.signal,
       onProgress: options?.onProgress,
+      htmlPeek: 'ignore',
+      cancelledMessage: 'Steam Workshop download was cancelled',
     });
 
-    if (buf.length === 0) {
+    if (written.bytes === 0) {
       throw { error: 'Steam Workshop agent returned an empty zip', code: 502 };
     }
-    if (buf.length > LEVEL_ZIP_IMPORT_MAX_BYTES) {
+    if (written.bytes > maxBytes) {
       throw { error: 'Downloaded workshop zip exceeds maximum allowed size', code: 400 };
     }
 
     logger.info('Steam Workshop download: agent returned zip', {
       requestId,
       publishedFileId,
-      bytes: buf.length,
+      bytes: written.bytes,
     });
-    return buf;
+    return { path: destPath, bytes: written.bytes };
   } catch (err: unknown) {
     if (axios.isAxiosError(err)) {
       logger.warn('Steam Workshop download: agent request did not complete', {
