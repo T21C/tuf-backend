@@ -21,7 +21,7 @@ const AUDIT_LOG_SORT_COLUMNS = new Set([
 // GET /admin/audit-logs
 router.get(
   '/',
-  Auth.superAdmin(),
+  Auth.superAdminStrict(),
   ApiDoc({
     operationId: 'getAdminAuditLogs',
     summary: 'Audit logs',

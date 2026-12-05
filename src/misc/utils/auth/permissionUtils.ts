@@ -87,6 +87,26 @@ export const canReviewSubmissions = (user: PermissionInput): boolean => {
 };
 
 /**
+ * Translators may read staff UI resources; writes stay denied.
+ * Never use this for backups, password-gated secrets, OAuth clients, or audit dumps.
+ */
+export const allowsTranslatorStaffRead = (
+  user: PermissionInput,
+  method: string | undefined,
+): boolean => {
+  const verb = (method || '').toUpperCase();
+  if (verb !== 'GET' && verb !== 'HEAD') return false;
+  return hasFlag(user, permissionFlags.TRANSLATOR);
+};
+
+export const isSuperAdminOrTranslatorRead = (
+  user: PermissionInput,
+  method: string | undefined,
+): boolean => {
+  return hasFlag(user, permissionFlags.SUPER_ADMIN) || allowsTranslatorStaffRead(user, method);
+};
+
+/**
  * Check if a user has all of the specified permissions
  * @param user - User object or permission flags
  * @param permissions - Array of permission flags to check

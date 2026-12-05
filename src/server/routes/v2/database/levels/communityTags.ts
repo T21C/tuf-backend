@@ -34,7 +34,7 @@ import {
   resolveCommunityTagSettings,
   tagAllowedForDifficulty,
 } from '@/misc/utils/data/communityTagEligibility.js';
-import { hasFlag } from '@/misc/utils/auth/permissionUtils.js';
+import { hasFlag, isSuperAdminOrTranslatorRead } from '@/misc/utils/auth/permissionUtils.js';
 import { permissionFlags } from '@/config/constants.js';
 import { createRateLimiter } from '@/server/decorators/rateLimiter.js';
 import { logger } from '@/server/services/core/LoggerService.js';
@@ -211,7 +211,7 @@ router.get(
       if (!level) {
         return res.status(404).json({ error: 'Level not found' });
       }
-      if (level.isDeleted && (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN))) {
+      if (level.isDeleted && !isSuperAdminOrTranslatorRead(req.user, req.method)) {
         return res.status(403).json({ error: 'Cannot vote on deleted level' });
       }
       const payload = await loadCommunityTagVoteState(levelId, req.user);

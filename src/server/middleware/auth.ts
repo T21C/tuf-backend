@@ -8,7 +8,7 @@ import { AuditLogService } from '@/server/services/core/AuditLogService.js';
 import PlayerStats from '@/models/players/PlayerStats.js';
 import Difficulty from '@/models/levels/Difficulty.js';
 import { permissionFlags } from '@/config/constants.js';
-import { canReviewSubmissions, hasAnyFlag, hasFlag } from '@/misc/utils/auth/permissionUtils.js';
+import { allowsTranslatorStaffRead, canReviewSubmissions, hasAnyFlag, hasFlag } from '@/misc/utils/auth/permissionUtils.js';
 import { canUseStellarProfileCustomization } from '@/misc/utils/subscriptions/tufStellarSubscription.js';
 import {
   createFailureAwareRateLimit,
@@ -241,19 +241,28 @@ const chainMiddleware = (...middlewares: MiddlewareFunction[]): MiddlewareFuncti
 /**
  * Permission check middleware factory
  */
-const requirePermission = (checkFn: (user: UserAttributes & { tufStellarBilling?: UserTufStellarBilling }) => boolean, errorMessage: string): MiddlewareFunction => {
+const requirePermission = (
+  checkFn: (user: UserAttributes & { tufStellarBilling?: UserTufStellarBilling }) => boolean,
+  errorMessage: string,
+  options?: {allowTranslatorRead?: boolean},
+): MiddlewareFunction => {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     if (!req.user) {
       res.status(401).json({error: 'User not found'});
       return;
     }
 
-    if (!checkFn(req.user)) {
-      res.status(403).json({error: errorMessage});
+    if (checkFn(req.user)) {
+      next();
       return;
     }
 
-    next();
+    if (options?.allowTranslatorRead && allowsTranslatorStaffRead(req.user, req.method)) {
+      next();
+      return;
+    }
+
+    res.status(403).json({error: errorMessage});
   };
 };
 
@@ -342,7 +351,8 @@ export const Auth = {
       baseAuth,
       requirePermission(
         (user) => hasAnyFlag(user, [permissionFlags.HEAD_CURATOR, permissionFlags.SUPER_ADMIN]),
-        'Head curator access required'
+        'Head curator access required',
+        {allowTranslatorRead: true},
       ),
       auditLogMiddleware
     ),
@@ -360,7 +370,8 @@ export const Auth = {
           permissionFlags.HEAD_CURATOR,
           permissionFlags.SUPER_ADMIN
         ]),
-        'Curator access required'
+        'Curator access required',
+        {allowTranslatorRead: true},
       ),
       auditLogMiddleware
     ),
@@ -375,23 +386,31 @@ export const Auth = {
           permissionFlags.RATER,
           permissionFlags.SUPER_ADMIN
         ]),
-        'Rater access required'
+        'Rater access required',
+        {allowTranslatorRead: true},
       ),
       auditLogMiddleware
     ),
 
   /**
-   * Require super admin privileges
+   * Require super admin privileges.
+   * Translators may GET/HEAD UI-backed staff screens unless `allowTranslatorRead` is false.
+   * Password-gated routes, backups, secrets, and audit/export dumps must opt out.
    */
-  superAdmin: (): MiddlewareFunction =>
+  superAdmin: (options?: {allowTranslatorRead?: boolean}): MiddlewareFunction =>
     chainMiddleware(
       baseAuth,
       requirePermission(
         (user) => hasFlag(user, permissionFlags.SUPER_ADMIN),
-        'Super admin access required'
+        'Super admin access required',
+        {allowTranslatorRead: options?.allowTranslatorRead !== false},
       ),
       auditLogMiddleware
     ),
+
+  /** Super admin only — translators cannot pass GET/HEAD. */
+  superAdminStrict: (): MiddlewareFunction =>
+    Auth.superAdmin({allowTranslatorRead: false}),
 
   /**
    * Review the level/pass submission queue. Super admin is a superset.
@@ -401,7 +420,8 @@ export const Auth = {
       baseAuth,
       requirePermission(
         (user) => canReviewSubmissions(user),
-        'Submission reviewer access required'
+        'Submission reviewer access required',
+        {allowTranslatorRead: true},
       ),
       auditLogMiddleware
     ),
@@ -415,7 +435,8 @@ export const Auth = {
       requirePermission(
         (user) =>
           hasFlag(user, permissionFlags.RATER) || canReviewSubmissions(user),
-        'Rater or submission reviewer access required'
+        'Rater or submission reviewer access required',
+        {allowTranslatorRead: true},
       ),
       auditLogMiddleware
     ),
@@ -425,7 +446,7 @@ export const Auth = {
    */
   superAdminPassword: (): MiddlewareFunction => {
     return chainMiddleware(
-      Auth.superAdmin(),
+      Auth.superAdminStrict(),
       async (req: Request, res: Response, next: NextFunction) => {
         if (await superAdminPasswordRateLimit.rejectIfBlocked(req, res)) {
           return;

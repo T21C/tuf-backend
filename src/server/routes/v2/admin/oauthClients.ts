@@ -5,7 +5,7 @@ import { requireCsrfForCookieAuth } from '@/server/middleware/csrf.js';
 
 const router: Router = Router();
 
-router.get('/', Auth.superAdmin(), (req, res) => oauthAdminController.list(req, res));
+router.get('/', Auth.superAdminStrict(), (req, res) => oauthAdminController.list(req, res));
 router.delete(
   '/:id',
   Auth.superAdmin(),
