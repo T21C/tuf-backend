@@ -2,9 +2,10 @@ import { randomUUID } from 'crypto';
 import axios from 'axios';
 import type { Readable } from 'stream';
 import {
-  assertValidArchiveBuffer,
+  asZipUrlDownloadFailure,
   LEVEL_ZIP_IMPORT_MAX_BYTES,
   normalizeZipUrlDownloadError,
+  readUrlWithLevelZipPolicy,
   type ZipUrlDownloadProgress,
 } from '@/misc/utils/data/levelZipFromUrl.js';
 import { logger } from '@/server/services/core/LoggerService.js';
@@ -104,6 +105,11 @@ function communityFileDetailsUrl(publishedFileId: string): string {
   return `https://steamcommunity.com/sharedfiles/filedetails/?id=${publishedFileId}`;
 }
 
+function isSteamCommunityHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return host === 'steamcommunity.com' || host.endsWith('.steamcommunity.com');
+}
+
 /** App id from the item's own subscribe/share markup. The hub chrome is not enough. */
 function readCommunityWorkshopAppId(html: string, publishedFileId: string): string | null {
   if (!/^\d+$/.test(publishedFileId)) return null;
@@ -137,20 +143,26 @@ async function communityAppIdForFileNotFoundResult(
   publishedFileId: string,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const res = await axios.get<string>(communityFileDetailsUrl(publishedFileId), {
-    timeout: STEAM_PREFLIGHT_TIMEOUT_MS,
-    signal,
-    responseType: 'text',
-    maxContentLength: COMMUNITY_PAGE_MAX_BYTES,
-    maxBodyLength: COMMUNITY_PAGE_MAX_BYTES,
-    headers: {
-      Accept: 'text/html',
-      'User-Agent': 'TUF-Website/workshop-preflight',
-    },
-    validateStatus: () => true,
-  });
-  if (typeof res.data !== 'string' || !res.data) return null;
-  return readCommunityWorkshopAppId(res.data, publishedFileId);
+  try {
+    const body = await readUrlWithLevelZipPolicy(communityFileDetailsUrl(publishedFileId), {
+      maxBytes: COMMUNITY_PAGE_MAX_BYTES,
+      timeoutMs: STEAM_PREFLIGHT_TIMEOUT_MS,
+      signal,
+      headers: {
+        Accept: 'text/html',
+        'User-Agent': 'TUF-Website/workshop-preflight',
+      },
+      allowHop: (url) => isSteamCommunityHost(url.hostname),
+    });
+    if (!body.length) return null;
+    return readCommunityWorkshopAppId(body.toString('utf8'), publishedFileId);
+  } catch (err) {
+    const fail = asZipUrlDownloadFailure(err);
+    if (fail.code === 499) throw fail;
+    // A page we refuse to fetch is not a result. The caller treats a thrown Error
+    // as a preflight miss and still asks the agent, which does not follow this URL.
+    throw new Error(fail.error);
+  }
 }
 
 /**
@@ -172,6 +184,8 @@ async function assertSteamWorkshopItemDownloadable(
     const res = await axios.post(STEAM_PUBLISHED_FILE_DETAILS_URL, body.toString(), {
       timeout: STEAM_PREFLIGHT_TIMEOUT_MS,
       signal,
+      maxRedirects: 0,
+      proxy: false,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       validateStatus: () => true,
     });
@@ -387,7 +401,8 @@ async function readZipStreamWithProgress(
 }
 
 /**
- * Ask steam-workshop-agent for a store-mode zip of the workshop item; validate like a remote archive.
+ * Ask steam-workshop-agent for a store-mode zip of the workshop item.
+ * Archive checks happen in CDN ingest, the same route a chunked upload uses.
  */
 export async function downloadSteamWorkshopItemToZipBuffer(
   publishedFileId: string,
@@ -438,8 +453,10 @@ export async function downloadSteamWorkshopItemToZipBuffer(
     const res = await axios.post<Readable>(url, body, {
       responseType: 'stream',
       timeout: agentTimeoutMs(),
-      maxContentLength: LEVEL_ZIP_IMPORT_MAX_BYTES + 256,
+      maxContentLength: LEVEL_ZIP_IMPORT_MAX_BYTES,
       maxBodyLength: 65536,
+      maxRedirects: 0,
+      proxy: false,
       signal: options?.signal,
       headers: {
         Authorization: `Bearer ${secret}`,
@@ -487,7 +504,6 @@ export async function downloadSteamWorkshopItemToZipBuffer(
       throw { error: 'Downloaded workshop zip exceeds maximum allowed size', code: 400 };
     }
 
-    await assertValidArchiveBuffer(buf, `workshop-${publishedFileId}.zip`);
     logger.info('Steam Workshop download: agent returned zip', {
       requestId,
       publishedFileId,

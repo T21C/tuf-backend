@@ -7,9 +7,17 @@ import multer from 'multer';
 import os from 'os';
 import { logger } from '@/server/services/core/LoggerService.js';
 import { multipartFieldLimits } from '@/config/multerFieldLimits.js';
+import { permissionFlags } from '@/config/constants.js';
+import { hasFlag } from '@/misc/utils/auth/permissionUtils.js';
 
 const router: Router = Router();
 const backupService = new BackupService();
+
+function denyUnlessSuperAdmin(req: Request, res: Response): boolean {
+  if (hasFlag(req.user, permissionFlags.SUPER_ADMIN)) return true;
+  res.status(403).json({error: 'Super admin access required'});
+  return false;
+}
 
 // Configure multer for file uploads
 const upload = multer({
@@ -106,7 +114,7 @@ router.post(
 // List available backups
 router.get(
   '/list',
-  Auth.superAdmin(),
+  Auth.superAdminStrict(),
   ApiDoc({
     operationId: 'getAdminBackupList',
     summary: 'List MySQL backups',
@@ -115,7 +123,8 @@ router.get(
     security: ['bearerAuth'],
     responses: { 200: { description: 'Backup list' }, ...standardErrorResponses500 },
   }),
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
+  if (!denyUnlessSuperAdmin(req, res)) return;
   try {
     const mysqlBackups = await backupService.listMySQLBackups();
     res.json({mysql: mysqlBackups});
@@ -244,6 +253,7 @@ router.get(
     responses: { 200: { description: 'File stream' }, ...standardErrorResponses },
   }),
   async (req: Request, res: Response) => {
+    if (!denyUnlessSuperAdmin(req, res)) return;
     try {
       const {filename} = req.params;
       const backupExists = await backupService.hasBackup(filename);

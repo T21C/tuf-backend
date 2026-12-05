@@ -16,7 +16,7 @@ import { parseAndSanitizeLevelForm } from './dto.js';
 import { applyResolvedVideoLinkToPayload } from '../shared/videoUrl.js';
 import { computeEvidenceRequirements, validateLevelReferences } from './referenceCheck.js';
 import { assertNoDuplicateLevelSubmission } from './duplicateCheck.js';
-import { LEVEL_ZIP_MAX_FILE_SIZE_BYTES } from '@/server/services/upload/kinds/levelZipLimits.js';
+import { LEVEL_SUBMISSION_ZIP_MAX_BYTES } from '@/server/services/upload/kinds/levelZipLimits.js';
 
 const router: Router = Router();
 
@@ -73,7 +73,7 @@ router.post(
         evidence: evidenceRequirements,
         upload: {
           kind: 'level-zip',
-          maxFileSize: LEVEL_ZIP_MAX_FILE_SIZE_BYTES,
+          maxFileSize: LEVEL_SUBMISSION_ZIP_MAX_BYTES,
         },
       });
     } catch (error) {

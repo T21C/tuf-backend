@@ -10,6 +10,7 @@ import { isPermissionBanActive } from '@/server/services/accounts/playerBanUtils
 import { SubmissionJobService } from '@/server/services/submissions/SubmissionJobService.js';
 import { shouldSkipEnqueue } from '@/server/services/submissions/submissionJobTypes.js';
 import {
+  LEVEL_SUBMISSION_ZIP_MAX_BYTES,
   LEVEL_ZIP_ACTIVE_SESSION_IDLE_MS,
   LEVEL_ZIP_MAX_CONCURRENT_SESSIONS,
   LEVEL_ZIP_MAX_FILE_SIZE_BYTES,
@@ -52,7 +53,7 @@ export const LevelZipUploadKind: UploadKind<LevelZipMeta, LevelZipResult> = {
     isExempt: (req) => hasFlag(req.user, permissionFlags.SUPER_ADMIN),
   },
 
-  async validateInit({ req, meta: rawMeta }) {
+  async validateInit({ req, meta: rawMeta, declaredSize }) {
     const user = req.user;
     if (!user) throw new UploadError(401, 'Authentication required');
 
@@ -71,6 +72,9 @@ export const LevelZipUploadKind: UploadKind<LevelZipMeta, LevelZipResult> = {
         : Number(rawSubmissionId);
 
     if (submissionId != null) {
+      if (declaredSize > LEVEL_SUBMISSION_ZIP_MAX_BYTES) {
+        throw new UploadError(413, 'Submission zip exceeds the 1 GiB limit');
+      }
       if (levelId != null || forSubmission || forLevelRequest) {
         throw new UploadError(400, 'submissionId cannot be combined with levelId, forSubmission, or forLevelRequest');
       }
@@ -119,6 +123,9 @@ export const LevelZipUploadKind: UploadKind<LevelZipMeta, LevelZipResult> = {
       }
       if (hasFlag(user, permissionFlags.SUBMISSIONS_PAUSED)) throw new UploadError(403, 'Your submissions are paused');
       if (!hasFlag(user, permissionFlags.EMAIL_VERIFIED)) throw new UploadError(403, 'Your email is not verified');
+      if (declaredSize > LEVEL_SUBMISSION_ZIP_MAX_BYTES) {
+        throw new UploadError(413, 'Submission zip exceeds the 1 GiB limit');
+      }
       return { meta: { levelId: null, forSubmission: true, forLevelRequest: false } };
     }
 

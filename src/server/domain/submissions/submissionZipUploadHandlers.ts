@@ -15,24 +15,17 @@ import {
   cancelSession as cancelUploadSession,
   destroySession,
 } from '@/server/services/upload/UploadSessionService.js';
+import {asZipUrlDownloadFailure} from '@/misc/utils/data/levelZipFromUrl.js';
 import {
-  asZipUrlDownloadFailure,
-  downloadZipFromUrl,
-  isValidHttpUrl,
-} from '@/misc/utils/data/levelZipFromUrl.js';
-import {
-  downloadSteamWorkshopItemToZipBuffer,
-  parseSteamWorkshopPublishedFileId,
-} from '@/misc/utils/data/steamWorkshopLevelZip.js';
+  classifyLevelZipUserLink,
+  loadLevelZipBufferFromUserLink,
+} from '@/misc/utils/data/levelZipUserLink.js';
 import { isYsmodOnlyState } from '@/server/submissions/submissionEvidenceRules.js';
 import { matchLevelFileBySelection } from '@/externalServices/cdnService/domain/level/matchLevelFileSelection.js';
 import { normalizeLevelDlLinkSnapshot } from '@/server/domain/levels/levelDlLinkSnapshot.js';
 import { encodeZipFilenameForCdn } from '@/server/domain/levels/levelZipFilename.js';
 import { activeLevelZipFinalizeBySubmissionId } from '@/server/domain/levels/levelZipUploadConcurrency.js';
-import {
-  isAssembledZipMissingError,
-  readAssembledLevelZipFromPath,
-} from '@/server/domain/levels/levelZipUploadRead.js';
+import { isAssembledZipMissingError } from '@/server/domain/levels/levelZipUploadRead.js';
 import {
   assertPendingSubmissionZipEditable,
   fileIdFromSubmissionDirectDl,
@@ -128,16 +121,13 @@ export async function handlePostSubmissionZipUpload(req: Request, res: Response)
       };
     }
 
-    const runFinalizeOnce = async (response: Response | null, preloadedZipBuffer?: Buffer) => {
-      const fileBuffer =
-        preloadedZipBuffer ?? (await readAssembledLevelZipFromPath(assembledFilePath));
-
+    const runFinalizeOnce = async (response: Response | null) => {
       await finalizeSubmissionZipUploadFromBuffer({
         req,
         res: response,
         submissionId,
         expectedDirectDL: expectedLink,
-        fileBuffer,
+        zipSource: assembledFilePath,
         encodedZipFileName,
         assembledFilePathToUnlink: null,
         uploadSession,
@@ -154,43 +144,15 @@ export async function handlePostSubmissionZipUpload(req: Request, res: Response)
             kind: 'level_upload',
             phase: 'queued',
             percent: 0,
-            message: 'Reading assembled zip…',
+            message: 'Sending zip to CDN',
             meta: { submissionId, source: 'submission_edit', stage: 'prepare' },
           })
           .catch(() => undefined);
       }
 
-      let zipSnapshot: Buffer;
-      try {
-        zipSnapshot = await readAssembledLevelZipFromPath(assembledFilePath);
-      } catch (readErr) {
-        activeLevelZipFinalizeBySubmissionId.delete(submissionId);
-        const missing = isAssembledZipMissingError(readErr);
-        if (missing && uploadSession) {
-          try {
-            await destroySession(uploadSession);
-          } catch (destroyErr) {
-            logger.warn('Failed to destroy session after missing assembled file:', destroyErr);
-          }
-        }
-        const readFailMsg = readErr instanceof Error ? readErr.message : String(readErr);
-        await jobProgressService
-          .patchTrusted(uploadJobId, {
-            phase: 'failed',
-            error: readFailMsg,
-            message: readFailMsg,
-            percent: null,
-          })
-          .catch(() => undefined);
-        throw {
-          error: readErr instanceof Error ? readErr.message : String(readErr),
-          code: missing ? 409 : 500,
-        };
-      }
-
       void (async () => {
         try {
-          await runFinalizeOnce(null, zipSnapshot);
+          await runFinalizeOnce(null);
         } catch (err) {
           logger.error('Async submission zip finalise failed', {
             submissionId,
@@ -279,13 +241,7 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
     if (!trimmed) {
       throw { error: 'Missing url', code: 400 };
     }
-    const workshopPublishedFileId = parseSteamWorkshopPublishedFileId(trimmed);
-    if (!workshopPublishedFileId && !isValidHttpUrl(trimmed)) {
-      throw { error: 'Invalid download URL', code: 400 };
-    }
-    if (isValidHttpUrl(trimmed) && isCdnUrl(trimmed)) {
-      throw { error: 'URL must not point to the site CDN', code: 400 };
-    }
+    const linkKind = classifyLevelZipUserLink(trimmed);
 
     const submission = await assertPendingSubmissionZipEditable(submissionId);
     const expectedDirectDL = normalizeLevelDlLinkSnapshot(submission.directDL);
@@ -305,7 +261,7 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
           kind: 'level_upload',
           phase: 'downloading_remote',
           percent: 0,
-          message: workshopPublishedFileId ? 'Starting Steam Workshop download' : 'Starting download',
+          message: linkKind === 'workshop' ? 'Starting Steam Workshop download' : 'Starting download',
           meta: {
             submissionId,
             source: 'upload_from_url',
@@ -355,16 +311,9 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
 
     let fileBuffer: Buffer;
     try {
-      if (workshopPublishedFileId) {
-        fileBuffer = await downloadSteamWorkshopItemToZipBuffer(workshopPublishedFileId, {
-          onProgress: ({ loaded, total, percent }) =>
-            emitDownloadProgress(loaded, total, percent),
-        });
-      } else {
-        fileBuffer = await downloadZipFromUrl(trimmed, {
-          onProgress: ({ loaded, total, percent }) => emitDownloadProgress(loaded, total, percent),
-        });
-      }
+      fileBuffer = await loadLevelZipBufferFromUserLink(trimmed, {
+        onProgress: ({ loaded, total, percent }) => emitDownloadProgress(loaded, total, percent),
+      });
     } catch (downloadErr: unknown) {
       const fail = asZipUrlDownloadFailure(downloadErr);
       if (fail.code >= 400 && fail.code < 600) {
@@ -401,7 +350,7 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
             res: null,
             submissionId,
             expectedDirectDL,
-            fileBuffer,
+            zipSource: fileBuffer,
             encodedZipFileName,
             assembledFilePathToUnlink: null,
             uploadJobId,
@@ -433,7 +382,7 @@ export async function handlePostSubmissionZipUploadFromUrl(req: Request, res: Re
         res,
         submissionId,
         expectedDirectDL,
-        fileBuffer,
+        zipSource: fileBuffer,
         encodedZipFileName,
         assembledFilePathToUnlink: null,
         uploadJobId,

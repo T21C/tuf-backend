@@ -117,7 +117,7 @@ router.get(
 
 router.get(
   '/',
-  Auth.superAdmin(),
+  Auth.superAdminStrict(),
   ApiDoc({
     operationId: 'getTufStellarAdminGrants',
     summary: 'List TUFStellar admin grants',

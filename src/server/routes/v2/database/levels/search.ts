@@ -24,8 +24,7 @@ import CurationType from '@/models/curations/CurationType.js';
 import LevelTag from '@/models/levels/LevelTag.js';
 import { TAG_GROUP_INCLUDE, loadSerializedAssignedTags, tagGroupName } from '@/server/services/data/levelTagGroupService.js';
 import { attachSerializedAccuracySamples } from '@/server/services/ratings/ratingAccuracyService.js';
-import { hasFlag } from '@/misc/utils/auth/permissionUtils.js';
-import { permissionFlags } from '@/config/constants.js';
+import { isSuperAdminOrTranslatorRead } from '@/misc/utils/auth/permissionUtils.js';
 import cdnService, { CdnError, respondWithCdnError } from '@/server/services/core/CdnService.js';
 import CurationSchedule from '@/models/curations/CurationSchedule.js';
 import Song from '@/models/songs/Song.js';
@@ -181,7 +180,7 @@ router.get(
       }
     }
 
-    const isSuperAdmin = hasFlag(req.user, permissionFlags.SUPER_ADMIN);
+    const isSuperAdmin = isSuperAdminOrTranslatorRead(req.user, req.method);
     const toRateFilterValue = toRateFilter === 'hide' || toRateFilter === 'only' || toRateFilter === 'show'
       ? toRateFilter
       : undefined;
@@ -322,7 +321,7 @@ router.get(
   }
 
   // If level is deleted and user is not super admin, return 404
-  if (levelDoc.isDeleted && (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN))) {
+  if (levelDoc.isDeleted && !isSuperAdminOrTranslatorRead(req.user, req.method)) {
     return res.status(404).json({ error: 'Level not found' });
   }
 
@@ -360,7 +359,7 @@ router.head(
     }
 
     // If level is deleted and user is not super admin, return 403
-    if (levelDoc.isDeleted && (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN))) {
+    if (levelDoc.isDeleted && !isSuperAdminOrTranslatorRead(req.user, req.method)) {
       return res.status(404).end();
     }
 
@@ -589,7 +588,7 @@ router.get(
       return res.status(404).json({ error: 'Level not found' });
     }
     // If level is deleted and user is not super admin, return 404
-    if (level.isDeleted && (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN))) {
+    if (level.isDeleted && !isSuperAdminOrTranslatorRead(req.user, req.method)) {
       return res.status(404).json({ error: 'Level not found' });
     }
     const sortedCurations = sortCurationsByTypeOrder(curationsRows as Curation[]);
@@ -664,7 +663,7 @@ router.get(
       return res.status(404).json({ error: 'Level not found' });
     }
 
-    if (level.isDeleted && (!req.user || !hasFlag(req.user, permissionFlags.SUPER_ADMIN))) {
+    if (level.isDeleted && !isSuperAdminOrTranslatorRead(req.user, req.method)) {
       return res.status(404).json({ error: 'Level not found' });
     }
 
