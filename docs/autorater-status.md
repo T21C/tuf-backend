@@ -11,9 +11,11 @@ If `AUTORATER_API_URL` is explicitly configured, change it to
 `https://www.auto-rater-cat.com` (no endpoint path), or remove it to use the default.
 Custom API origins remain supported, but must provide the durable rating endpoint
 for the status integration to work. The old standalone Railway API does not share
-the website's saved records. Roll out support for both vote formats in TUF before
-the website switches to three-model results. Stored four-model votes can still be
-sent verbatim to the status endpoint.
+the website's saved records. TUF can roll out first and accept the existing
+flat response. Once the producer sends the ordered `models` array, its entries
+determine the component tiers and their order on each vote. The website owns the
+model weights and Combined calculation. Stored votes, including the original
+four-model results, can still be sent verbatim to the status endpoint.
 
 The companion frontend queries
 `GET /embed/tuf/{levelId}/status?rating={displayedVote}` on the website origin when

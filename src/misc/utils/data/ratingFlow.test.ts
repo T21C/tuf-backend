@@ -6,6 +6,7 @@ import {
   evaluateRatingFlow,
   explicitRequestBand,
   parseAutoraterCombined,
+  readStoredCombined,
   resolveCombinedTier,
   type FlowDifficulty,
   type FlowDetail,
@@ -111,6 +112,25 @@ test('parseAutoraterCombined reads the three-model compact result', () => {
     rating_result: 'U7 high (U8, U7, U6)'});
   assert.equal(parsed?.tier, 'U7');
   assert.deepEqual(parsed?.used, ['U8', 'U7', 'U6']);
+});
+
+test('parseAutoraterCombined uses the declared model order even when legacy labels are present', () => {
+  const payload = {avg: 'U7 high', rating_result: 'U7 high (U8, U6)',
+    models: [{id: 'z', tier: 'U8'}, {id: 'a', tier: 'U6'}], rr: 'P1', v2: 'G1', v21: 'U1'};
+  const parsed = parseAutoraterCombined(payload);
+  assert.equal(parsed?.tier, 'U7');
+  assert.deepEqual(parsed?.used, ['U8', 'U6']);
+  assert.equal(parseAutoraterCombined({...payload, models: null}), null);
+  assert.equal(parseAutoraterCombined({...payload, models: [...payload.models].reverse()}), null);
+});
+
+test('historical vote-only snapshots keep their tier, including plain ladder ratings', () => {
+  for (const rating_result of ['U7', 'U7 high (U8, U7, U6, U7)']) {
+    assert.equal(readStoredCombined({rating_result})?.tier, 'U7');
+    assert.deepEqual(readStoredCombined({rating_result})?.used, []);
+    assert.equal(parseAutoraterCombined({rating_result, models: []}), null);
+    assert.equal(parseAutoraterCombined({rating_result, rr: 'U8'}), null);
+  }
 });
 
 test('resolveCombinedTier uses the saved AutoRater display string', () => {
@@ -306,7 +326,8 @@ test('one manager Censored blocks auto rank and a community Censored does not', 
 });
 
 test('an Impossible model blocks auto rank and colors the card', () => {
-  for (const vote of ['P12 mid (P12, P11, Impossible)', 'P12 mid (P12, P11, P12, Impossible)']) {
+  for (const vote of ['P12 mid (Impossible)', 'P12 mid (P12, P11, Impossible)',
+    'P12 mid (P12, P11, P12, Impossible)', 'P12 mid (P12, P11, P12, P13, Impossible)']) {
     const decision = evaluate({combinedTier: vote, details: [detail(1, 'P12')]});
     assert.equal(decision.flow, 1);
     assert.equal(decision.cardBand, 'Impossible');

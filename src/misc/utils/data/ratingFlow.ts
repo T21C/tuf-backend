@@ -1,5 +1,7 @@
 import { parseQRange, qDifficultyFlow } from '@/misc/utils/data/communityTagEligibility.js';
-import { autoraterLean, autoraterModelLabels, ratingForAverage } from '@/misc/utils/data/autoraterResult.js';
+import {
+  autoraterLean, autoraterModelLabels, hasLegacyAutoraterFields, parseCompactAutoraterResult, ratingForAverage,
+} from '@/misc/utils/data/autoraterResult.js';
 import { parseRatingRange } from '@/misc/utils/data/RatingUtils.js';
 
 export type RatingFlowId = 1 | 2 | 3;
@@ -114,18 +116,22 @@ export function autoraterHideBand(rating: string | null | undefined): 'P' | 'G' 
 export function parseAutoraterCombined(payload: unknown): AutoraterCombined | null {
   const root = asRecord(payload);
   if (!root) return null;
+  if (Object.hasOwn(root, 'models') || (typeof root.rating_result === 'string' && hasLegacyAutoraterFields(root))) {
+    const compact = parseCompactAutoraterResult(root);
+    if (!compact) return null;
+    return {
+      tier: compact.tier,
+      value: null,
+      used: compact.labels,
+      rule: compact.avg,
+      modelFingerprint: null,
+    };
+  }
+  // Some historical snapshots saved only the display string or a plain ladder tier.
   if (typeof root.rating_result === 'string') {
     const tier = combinedTierFromAutorater(root.rating_result);
     if (!tier) return null;
-    const used = [root.rr, root.v2, root.v21, root.v22]
-      .filter((item): item is string => typeof item === 'string' && item.length > 0);
-    return {
-      tier,
-      value: null,
-      used,
-      rule: typeof root.avg === 'string' ? root.avg : '',
-      modelFingerprint: null,
-    };
+    return {tier, value: null, used: [], rule: typeof root.avg === 'string' ? root.avg : '', modelFingerprint: null};
   }
   const rating = asRecord(root.rating) ?? root;
   const result = asRecord(rating.result);

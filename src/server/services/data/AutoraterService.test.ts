@@ -87,6 +87,17 @@ test('persists a three-model response and uses its Combined tier for the manager
   assert.equal(state.transaction.commit.mock.callCount(), 1);
 });
 
+test('persists a model-list-only response and uses the supplied combined tier as one vote', async t => {
+  const current = {tufid: 17158, avg: 'U8 low', rating_result: 'U8 low (U1, U20)',
+    models: [{id: 'beta', tier: 'U1', value: 41, weight: 2}, {id: 'alpha', tier: 'U20', value: 60, weight: 1}]};
+  const state = setup(t, current);
+  const result = await autoraterService.autorateRating(14577);
+  assert.deepEqual(result.response, current);
+  assert.equal((state.save.mock.calls[0].arguments[0] as {rating: string}).rating, current.rating_result);
+  assert.deepEqual(state.update.mock.calls[0].arguments[0], {averageDifficultyId: 48, communityDifficultyId: null});
+  assert.equal(state.transaction.commit.mock.callCount(), 1);
+});
+
 for (const votes of [1, 4]) {
   test(`persists P0 and counts it as one special vote alongside ${votes - 1} human votes`, async t => {
     const state = setup(t);
