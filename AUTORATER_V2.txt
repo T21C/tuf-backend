@@ -39,7 +39,11 @@ No database migration or automatic historical backfill is performed.
 Manual rerating remains super-admin-only and settled ratings are rejected. Approved
 new submissions still use the same service automatically, as does the first 1.0x
 clear of a Q-family chart when that clear opens a rating and returns the level to
-the rating page. External inference has a
+the rating page. Cards already sitting on the rating page are not picked up by
+those triggers. Re-run AutoRater for every current flow 1 and flow 2 card with
+`npx tsx src/misc/scripts/reactivateAutoraterFlows.ts` (`--dry-run` lists them
+first). Flow 3 cards and settled ratings are skipped, and an existing AutoRater
+vote is replaced. External inference has a
 190-second timeout and happens before a transaction begins. The service rechecks
 the rating under a row lock, then writes the detail and averages in one levels-pool
 transaction. Invalid responses, timeouts, settlement races and write failures keep
