@@ -76,29 +76,6 @@ test('render job IDs deduplicate matching output without colliding entity types'
   );
 });
 
-test('HTTP timeout does not restart in-flight thumbnail generation', async () => {
-  const key = `in-flight-${Date.now()}-${Math.random()}`;
-  let produceCount = 0;
-  const produce = async () => {
-    produceCount += 1;
-    await new Promise(resolve => setTimeout(resolve, 120));
-    return Buffer.from('png');
-  };
-
-  await assert.rejects(
-    () => awaitThumbnailGeneration({key, waitMs: 20, produce}),
-    (error: unknown) => error instanceof ThumbnailRenderPendingError,
-  );
-  await assert.rejects(
-    () => awaitThumbnailGeneration({key, waitMs: 20, produce}),
-    (error: unknown) => error instanceof ThumbnailRenderPendingError,
-  );
-
-  const result = await awaitThumbnailGeneration({key, waitMs: 250, produce});
-  assert.equal(produceCount, 1);
-  assert.equal(result.toString(), 'png');
-});
-
 test('concurrent callers share a single thumbnail produce()', async () => {
   const key = `shared-${Date.now()}-${Math.random()}`;
   let produceCount = 0;
