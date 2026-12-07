@@ -1,12 +1,16 @@
 # AutoRater V2 integration
 
 `AutoraterService` requests `GET /rating-result?tufid={rating.levelId}` from
-`https://auto-rater-cat-v2-api-production.up.railway.app`. Optional
+`https://www.auto-rater-cat.com`. Optional
 `AUTORATER_API_URL` overrides that base URL. `OWOSEAN_API_URL` is no longer used
 by this service. Keep the existing `AUTORATER_UUID` account configuration.
 
-The response must belong to the requested level and contain a complete, consistent
-AVG/RR/V2/V2.1/V2.2 display string. The exact `rating_result` is stored as the rating;
+The response must belong to the requested level. Its `rating_result` must match
+`avg (rr, v2, v21)`, or `avg (rr, v2, v21, v22)` when the response includes V2.2.
+For example, `U17 mid (U17, U17, U16)` is a three-model vote. AutoRaterCat computes
+the new Combined value with RR, V2 and V2.1 weighted 2:1:1 and returns its label
+in `avg`. TUF stores the exact display string for either format and reads historical
+four-model votes with their original AVG. On a successful write,
 the legacy reason is cleared. No iframe HTML is stored in the database. The frontend
 creates a fixed-origin iframe using the selected level ID.
 
@@ -32,7 +36,7 @@ unchanged; no frontend change is required to display the reason.
 Run the affected tests:
 
 ```sh
-node --import tsx --test src/misc/utils/data/RatingUtils.test.ts src/misc/utils/data/autoraterResult.test.ts src/server/services/data/AutoraterService.test.ts
+node --import tsx --test src/misc/utils/data/RatingUtils.test.ts src/misc/utils/data/autoraterResult.test.ts src/misc/utils/data/ratingFlow.test.ts src/server/services/data/AutoraterService.test.ts
 ```
 
 The service tests mock the HTTP client and database operations; they do not write

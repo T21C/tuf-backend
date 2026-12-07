@@ -1,7 +1,7 @@
 # AutoRater rating and status records
 
 AutoRater generation defaults to `https://www.auto-rater-cat.com/rating-result`.
-This endpoint produces the existing AVG/RR/V2/V2.1/V2.2 response while persisting
+This endpoint returns the Combined label and its component ratings, and persists
 the same record used by the website's iframe and compact status API. This prevents
 a newly generated TUF vote from immediately appearing outdated due to a missing
 website record. Existing validation, transaction boundaries and permissions stay
@@ -11,8 +11,9 @@ If `AUTORATER_API_URL` is explicitly configured, change it to
 `https://www.auto-rater-cat.com` (no endpoint path), or remove it to use the default.
 Custom API origins remain supported, but must provide the durable rating endpoint
 for the status integration to work. The old standalone Railway API does not share
-the website's saved records. The matching website endpoint must be deployed before
-rolling out this backend change.
+the website's saved records. Roll out support for both vote formats in TUF before
+the website switches to three-model results. Stored four-model votes can still be
+sent verbatim to the status endpoint.
 
 The companion frontend queries
 `GET /embed/tuf/{levelId}/status?rating={displayedVote}` on the website origin when

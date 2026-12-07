@@ -106,6 +106,13 @@ test('parseAutoraterCombined reads the embed combined tier', () => {
   assert.equal(parsed?.modelFingerprint, 'abc');
 });
 
+test('parseAutoraterCombined reads the three-model compact result', () => {
+  const parsed = parseAutoraterCombined({avg: 'U7 high', rr: 'U8', v2: 'U7', v21: 'U6',
+    rating_result: 'U7 high (U8, U7, U6)'});
+  assert.equal(parsed?.tier, 'U7');
+  assert.deepEqual(parsed?.used, ['U8', 'U7', 'U6']);
+});
+
 test('resolveCombinedTier uses the saved AutoRater display string', () => {
   assert.equal(combinedTierFromAutorater('P12 low (P12, P11, P12, P13)'), 'P12');
   assert.equal(combinedTierFromAutorater('Impossible (Impossible, Impossible, Impossible, Impossible)'), 'Impossible');
@@ -299,17 +306,16 @@ test('one manager Censored blocks auto rank and a community Censored does not', 
 });
 
 test('an Impossible model blocks auto rank and colors the card', () => {
-  const decision = evaluate({
-    combinedTier: 'P12 mid (P12, Impossible, P12, P11)',
-    details: [detail(1, 'P12')],
-  });
-  assert.equal(decision.flow, 1);
-  assert.equal(decision.cardBand, 'Impossible');
-  assert.equal(decision.autoRankDisabled, true);
-  assert.equal(decision.rankState, 'rankable');
-  assert.equal(decision.settleActor, 'admin');
-  assert.equal(decision.showRankable, false);
-  assert.equal(autoraterHideBand('P12 mid (P12, Impossible, P12, P11)'), 'P');
+  for (const vote of ['P12 mid (P12, P11, Impossible)', 'P12 mid (P12, P11, P12, Impossible)']) {
+    const decision = evaluate({combinedTier: vote, details: [detail(1, 'P12')]});
+    assert.equal(decision.flow, 1);
+    assert.equal(decision.cardBand, 'Impossible');
+    assert.equal(decision.autoRankDisabled, true);
+    assert.equal(decision.rankState, 'rankable');
+    assert.equal(decision.settleActor, 'admin');
+    assert.equal(decision.showRankable, false);
+    assert.equal(autoraterHideBand(vote), 'P');
+  }
   assert.equal(autoraterHideBand('U7 high (U8, U7, U6, U7)'), 'U');
   assert.equal(autoraterHideBand(null), null);
 });

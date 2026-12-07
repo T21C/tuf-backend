@@ -90,7 +90,7 @@ export function resolveCombinedTier(
     ?? combinedTierFromAutorater(readStoredCombined(storedCombined)?.tier);
 }
 
-/** Raw AutoRater vote, including the four model labels when the V2 string is stored. */
+/** Raw AutoRater vote, including any stored component labels. */
 export function autoraterVoteText(
   details: FlowDetail[],
   autoraterUserId: string | null,

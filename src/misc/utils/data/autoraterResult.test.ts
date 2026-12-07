@@ -7,6 +7,23 @@ const result = {
   avg: 'U7 high', rr: 'U8', v2: 'U7', v21: 'U6', v22: 'U7',
 };
 
+test('accepts three model labels and counts the supplied Combined tier as one vote', () => {
+  const current = {tufid: 17158, avg: 'U7 high', rr: 'U8', v2: 'U7', v21: 'U6',
+    rating_result: 'U7 high (U8, U7, U6)'};
+  assert.equal(validateAutoraterResult(current, 17158), current);
+  assert.deepEqual(autoraterModelLabels(current.rating_result), ['U8', 'U7', 'U6']);
+  assert.equal(ratingForAverage(current.rating_result, 'bot', 'bot'), 'U7');
+  assert.equal(autoraterLean(current.rating_result), 'high');
+  for (const invalid of [
+    {...current, v22: 'U7'}, {...current, v22: null}, {...current, v21: null},
+    {...current, rating_result: result.rating_result}, {...current, rating_result: 'U7 high (U7, U8, U6)'},
+  ]) assert.throws(() => validateAutoraterResult(invalid, 17158));
+  for (const malformed of ['U7 high (U8, U7)', 'U7 high (U8, U7, U6, U7, U7)']) {
+    assert.equal(autoraterModelLabels(malformed), null);
+    assert.equal(ratingForAverage(malformed, 'bot', 'bot'), malformed);
+  }
+});
+
 test('accepts P0 without changing the display string or counting model labels as votes', () => {
   const p0 = {tufid: 17663, avg: 'P0', rr: 'P0', v2: 'P0', v21: 'P0', v22: 'P0',
     rating_result: 'P0 (P0, P0, P0, P0)'};
@@ -52,6 +69,12 @@ test('one AutoRater vote uses AVG, never averages the component models as a rang
 });
 
 test('special labels stay special and malformed strings are not silently repaired', () => {
+  for (const label of ['P0', 'Censored', 'Impossible']) {
+    const rating = `${label} (${label}, ${label}, ${label})`;
+    const current = {tufid: 17158, avg: label, rr: label, v2: label, v21: label, rating_result: rating};
+    assert.equal(validateAutoraterResult(current, 17158), current);
+    assert.equal(ratingForAverage(rating, 'bot', 'bot'), label);
+  }
   const special = {...result, avg: 'Impossible', rr: 'Impossible', v2: 'Impossible', v21: 'Impossible', v22: 'Impossible',
     rating_result: 'Impossible (Impossible, Impossible, Impossible, Impossible)'};
   validateAutoraterResult(special, 17158);
