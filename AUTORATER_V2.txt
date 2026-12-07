@@ -1,14 +1,35 @@
 # AutoRater V2 integration
 
 `AutoraterService` requests `GET /rating-result?tufid={rating.levelId}` from
-`https://auto-rater-cat-v2-api-production.up.railway.app`. Optional
+`https://www.auto-rater-cat.com`. Optional
 `AUTORATER_API_URL` overrides that base URL. `OWOSEAN_API_URL` is no longer used
 by this service. Keep the existing `AUTORATER_UUID` account configuration.
 
-The response must belong to the requested level and contain a complete, consistent
-AVG/RR/V2/V2.1/V2.2 display string. The exact `rating_result` is stored as the rating;
-the legacy reason is cleared. No iframe HTML is stored in the database. The frontend
-creates a fixed-origin iframe using the selected level ID.
+AutoRaterCat supplies the Combined label in `avg` and an ordered, nonempty
+`models` array. Each entry has a unique `id` and a `tier`. The producer also
+publishes the continuous score in `value` and its contribution weight in `weight`.
+TUF uses the supplied Combined and checks that `rating_result` lists every tier
+in array order. For example, these fields describe one vote:
+
+```json
+{
+  "tufid": 263,
+  "avg": "U17 mid",
+  "models": [
+    {"id": "rr", "tier": "U17", "value": 57.27, "weight": 2},
+    {"id": "v2", "tier": "U17", "value": 56.79, "weight": 1},
+    {"id": "v21", "tier": "U16", "value": 56.50, "weight": 1}
+  ],
+  "rating_result": "U17 mid (U17, U17, U16)"
+}
+```
+
+Changing the model IDs, count, order or weights requires no change in TUF.
+The vote must belong to the requested level and fit the database's 255-character
+rating field. A malformed `models` array fails validation. An upstream that
+omits `models` can still send the legacy named fields for RR, V2, V2.1 and
+optionally V2.2. TUF stores the validated display string and clears the legacy
+reason on success. The frontend creates the iframe from the selected level ID.
 
 The machine remains one non-community vote, using only the AVG tier when calculating
 the existing manager average. The parenthesized component estimates do not become
@@ -34,7 +55,7 @@ unchanged; no frontend change is required to display the reason.
 Run the affected tests:
 
 ```sh
-node --import tsx --test src/misc/utils/data/RatingUtils.test.ts src/misc/utils/data/autoraterResult.test.ts src/server/services/data/AutoraterService.test.ts
+node --import tsx --test src/misc/utils/data/RatingUtils.test.ts src/misc/utils/data/autoraterResult.test.ts src/misc/utils/data/ratingFlow.test.ts src/server/services/data/AutoraterService.test.ts
 ```
 
 The service tests mock the HTTP client and database operations; they do not write

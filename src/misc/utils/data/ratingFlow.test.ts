@@ -6,6 +6,7 @@ import {
   evaluateRatingFlow,
   explicitRequestBand,
   parseAutoraterCombined,
+  readStoredCombined,
   resolveCombinedTier,
   type FlowDifficulty,
   type FlowDetail,
@@ -104,6 +105,48 @@ test('parseAutoraterCombined reads the embed combined tier', () => {
   assert.equal(parsed?.value, 37.3925);
   assert.deepEqual(parsed?.used, ['rr', 'v22']);
   assert.equal(parsed?.modelFingerprint, 'abc');
+});
+
+test('parseAutoraterCombined reads the three-model compact result', () => {
+  const parsed = parseAutoraterCombined({avg: 'U7 high', rr: 'U8', v2: 'U7', v21: 'U6',
+    rating_result: 'U7 high (U8, U7, U6)'});
+  assert.equal(parsed?.tier, 'U7');
+  assert.deepEqual(parsed?.used, ['U8', 'U7', 'U6']);
+});
+
+test('parseAutoraterCombined uses the declared model order even when legacy labels are present', () => {
+  const payload = {avg: 'U7 high', rating_result: 'U7 high (U8, U6)',
+    models: [{id: 'z', tier: 'U8'}, {id: 'a', tier: 'U6'}], rr: 'P1', v2: 'G1', v21: 'U1'};
+  const parsed = parseAutoraterCombined(payload);
+  assert.equal(parsed?.tier, 'U7');
+  assert.deepEqual(parsed?.used, ['U8', 'U6']);
+  assert.equal(parseAutoraterCombined({...payload, models: null}), null);
+  assert.equal(parseAutoraterCombined({...payload, models: [...payload.models].reverse()}), null);
+});
+
+test('historical vote-only snapshots keep their tier, including plain ladder ratings', () => {
+  for (const rating_result of ['U7', 'U7 high (U8, U7, U6, U7)']) {
+    assert.equal(readStoredCombined({rating_result})?.tier, 'U7');
+    assert.deepEqual(readStoredCombined({rating_result})?.used, []);
+    assert.equal(parseAutoraterCombined({rating_result, models: []}), null);
+    assert.equal(parseAutoraterCombined({rating_result, rr: 'U8'}), null);
+  }
+});
+
+test('stored combined snapshots use the same parser for objects and JSON strings', () => {
+  const current = {avg: 'P2', rating_result: 'P2 (P1, P3)', models: [{id: 'a', tier: 'P1'}, {id: 'b', tier: 'P3'}]};
+  const legacy = {avg: 'U7 high', rating_result: 'U7 high (U8, U7, U6, U7)', rr: 'U8', v2: 'U7', v21: 'U6', v22: 'U7'};
+  for (const vote of [current, legacy]) {
+    assert.deepEqual(readStoredCombined(JSON.stringify(vote)), parseAutoraterCombined(vote));
+    assert.deepEqual(readStoredCombined(vote), parseAutoraterCombined(vote));
+  }
+  const summary = {tier: 'G17', value: 37.39, used: ['rr'], rule: 'mean', modelFingerprint: 'old'};
+  assert.deepEqual(readStoredCombined(summary), summary);
+  assert.deepEqual(readStoredCombined(JSON.stringify(summary)), summary);
+  const malformed = {...current, models: null, tier: 'P2'};
+  assert.equal(readStoredCombined(malformed), null);
+  assert.equal(readStoredCombined(JSON.stringify(malformed)), null);
+  assert.equal(readStoredCombined('{'), null);
 });
 
 test('resolveCombinedTier uses the saved AutoRater display string', () => {
@@ -299,17 +342,17 @@ test('one manager Censored blocks auto rank and a community Censored does not', 
 });
 
 test('an Impossible model blocks auto rank and colors the card', () => {
-  const decision = evaluate({
-    combinedTier: 'P12 mid (P12, Impossible, P12, P11)',
-    details: [detail(1, 'P12')],
-  });
-  assert.equal(decision.flow, 1);
-  assert.equal(decision.cardBand, 'Impossible');
-  assert.equal(decision.autoRankDisabled, true);
-  assert.equal(decision.rankState, 'rankable');
-  assert.equal(decision.settleActor, 'admin');
-  assert.equal(decision.showRankable, false);
-  assert.equal(autoraterHideBand('P12 mid (P12, Impossible, P12, P11)'), 'P');
+  for (const vote of ['P12 mid (Impossible)', 'P12 mid (P12, P11, Impossible)',
+    'P12 mid (P12, P11, P12, Impossible)', 'P12 mid (P12, P11, P12, P13, Impossible)']) {
+    const decision = evaluate({combinedTier: vote, details: [detail(1, 'P12')]});
+    assert.equal(decision.flow, 1);
+    assert.equal(decision.cardBand, 'Impossible');
+    assert.equal(decision.autoRankDisabled, true);
+    assert.equal(decision.rankState, 'rankable');
+    assert.equal(decision.settleActor, 'admin');
+    assert.equal(decision.showRankable, false);
+    assert.equal(autoraterHideBand(vote), 'P');
+  }
   assert.equal(autoraterHideBand('U7 high (U8, U7, U6, U7)'), 'U');
   assert.equal(autoraterHideBand(null), null);
 });

@@ -5,6 +5,7 @@ import Rating from '@/models/levels/Rating.js';
 import RatingDetail from '@/models/levels/RatingDetail.js';
 import Level from '@/models/levels/Level.js';
 import Difficulty from '@/models/levels/Difficulty.js';
+import type {AutoraterRatingResult} from '@/misc/utils/data/autoraterResult.js';
 
 const testEnv = {
   AUTORATER_UUID: 'preview-bot', CDN_URL: 'http://127.0.0.1:1',
@@ -26,7 +27,7 @@ const response = {
   avg: 'U7 high', rr: 'U8', v2: 'U7', v21: 'U6', v22: 'U7',
 };
 
-function setup(t: TestContext) {
+function setup(t: TestContext, upstream: AutoraterRatingResult = response) {
   t.mock.timers.enable({apis: ['setTimeout']});
   const transaction = {
     LOCK: {UPDATE: 'UPDATE'}, commit: t.mock.fn(async () => {}), rollback: t.mock.fn(async () => {}),
@@ -37,7 +38,7 @@ function setup(t: TestContext) {
   t.mock.method(Level, 'findByPk', async () => ({id: 17158, isHidden: false, isDeleted: false}));
   const save = t.mock.method(RatingDetail, 'upsert', async () => []);
   t.mock.method(RatingDetail, 'findAll', async () => [{isCommunityRating: false,
-    dataValues: {userId: 'preview-bot', rating: response.rating_result}}]);
+    dataValues: {userId: 'preview-bot', rating: upstream.rating_result}}]);
   t.mock.method(Difficulty, 'findAll', async () => [
     {id: 2355445, name: 'P0', sortOrder: 73, type: 'SPECIAL'},
     {id: 47, name: 'U7', sortOrder: 51, type: 'PGU'},
@@ -49,7 +50,7 @@ function setup(t: TestContext) {
     assert.equal(options.params.tufid, 17158);
     assert.equal(options.timeout, 190000);
     assert.equal(begin.mock.callCount(), 0, 'inference must not hold a database transaction');
-    return {status: 200, data: response};
+    return {status: 200, data: upstream};
   });
   return {transaction, begin, rating, findRating, save, update, request};
 }
@@ -72,6 +73,29 @@ test('invalid upstream results do not replace the existing rating', async t => {
   await assert.rejects(autoraterService.autorateRating(14577), {statusCode: 502});
   assert.equal(state.save.mock.callCount(), 0);
   assert.equal(state.begin.mock.callCount(), 0);
+});
+
+test('persists a three-model response and uses its Combined tier for the manager average', async t => {
+  const current = {tufid: 17158, avg: 'U8 low', rr: 'U9', v2: 'U7', v21: 'U6',
+    rating_result: 'U8 low (U9, U7, U6)'};
+  const state = setup(t, current);
+  const result = await autoraterService.autorateRating(14577);
+  assert.deepEqual(result.response, current);
+  const saved = state.save.mock.calls[0].arguments[0] as {rating: string};
+  assert.equal(saved.rating, current.rating_result);
+  assert.deepEqual(state.update.mock.calls[0].arguments[0], {averageDifficultyId: 48, communityDifficultyId: null});
+  assert.equal(state.transaction.commit.mock.callCount(), 1);
+});
+
+test('persists a model-list-only response and uses the supplied combined tier as one vote', async t => {
+  const current = {tufid: 17158, avg: 'U8 low', rating_result: 'U8 low (U1, U20)',
+    models: [{id: 'beta', tier: 'U1', value: 41, weight: 2}, {id: 'alpha', tier: 'U20', value: 60, weight: 1}]};
+  const state = setup(t, current);
+  const result = await autoraterService.autorateRating(14577);
+  assert.deepEqual(result.response, current);
+  assert.equal((state.save.mock.calls[0].arguments[0] as {rating: string}).rating, current.rating_result);
+  assert.deepEqual(state.update.mock.calls[0].arguments[0], {averageDifficultyId: 48, communityDifficultyId: null});
+  assert.equal(state.transaction.commit.mock.callCount(), 1);
 });
 
 for (const votes of [1, 4]) {
