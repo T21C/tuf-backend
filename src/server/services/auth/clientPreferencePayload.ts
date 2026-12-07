@@ -15,6 +15,7 @@ export const CLIENT_PREFERENCE_KEYS = {
   APP_LANGUAGE: 'appLanguage',
   APP_FONT: 'appFont',
   NAV_DROPDOWN_CLICK_MODE: 'navigation.dropdownClickMode',
+  INPUT_CONFIRM_SHORTCUT: 'input.confirmShortcut',
   SUBMISSION_MINIMAL_MOTION: 'submission.minimalMotion',
   SUBMISSION_DISABLE_MASCOTS: 'submission.disableMascots',
   PERFORMANCE_DISABLE_OPTIONAL_ANIMATIONS: 'performance.disableOptionalAnimations',
@@ -51,6 +52,7 @@ export type ClientPreferencesPayload = {
   [CLIENT_PREFERENCE_KEYS.APP_LANGUAGE]?: string | null;
   [CLIENT_PREFERENCE_KEYS.APP_FONT]?: AppFontPresetId;
   [CLIENT_PREFERENCE_KEYS.NAV_DROPDOWN_CLICK_MODE]?: 'cycle' | 'pin';
+  [CLIENT_PREFERENCE_KEYS.INPUT_CONFIRM_SHORTCUT]?: 'ctrlEnter' | 'ctrlS';
   [CLIENT_PREFERENCE_KEYS.SUBMISSION_MINIMAL_MOTION]?: boolean;
   [CLIENT_PREFERENCE_KEYS.SUBMISSION_DISABLE_MASCOTS]?: boolean;
   [CLIENT_PREFERENCE_KEYS.PERFORMANCE_DISABLE_OPTIONAL_ANIMATIONS]?: boolean;
@@ -71,6 +73,10 @@ export const STICKY_TRUE_KEYS = new Set<string>([
 ]);
 
 export const NAV_DROPDOWN_CLICK_MODES = ['cycle', 'pin'] as const;
+
+export const CONFIRM_SHORTCUTS = ['ctrlEnter', 'ctrlS'] as const;
+
+export type ConfirmShortcut = (typeof CONFIRM_SHORTCUTS)[number];
 
 /** Slug stored for the pass-rules era a player has acknowledged. The current era is chosen on the client until admins assign it. */
 const PASS_RULES_ERA_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -95,6 +101,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isNavDropdownClickMode(value: unknown): value is 'cycle' | 'pin' {
   return value === 'cycle' || value === 'pin';
+}
+
+function isConfirmShortcut(value: unknown): value is ConfirmShortcut {
+  return typeof value === 'string' && (CONFIRM_SHORTCUTS as readonly string[]).includes(value);
 }
 
 function isAppFontPresetId(value: unknown): value is AppFontPresetId {
@@ -186,6 +196,14 @@ export function sanitizeClientPreferencePatch(
         throw new ClientPreferenceError('navigation.dropdownClickMode must be cycle or pin');
       }
       patch[CLIENT_PREFERENCE_KEYS.NAV_DROPDOWN_CLICK_MODE] = raw;
+      continue;
+    }
+
+    if (key === CLIENT_PREFERENCE_KEYS.INPUT_CONFIRM_SHORTCUT) {
+      if (!isConfirmShortcut(raw)) {
+        throw new ClientPreferenceError('input.confirmShortcut must be ctrlEnter or ctrlS');
+      }
+      patch[CLIENT_PREFERENCE_KEYS.INPUT_CONFIRM_SHORTCUT] = raw;
       continue;
     }
 
