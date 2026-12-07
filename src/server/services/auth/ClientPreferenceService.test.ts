@@ -107,6 +107,21 @@ test('normalizeStored drops unknown appFont ids', () => {
   assert.deepEqual(cleaned, {[CLIENT_PREFERENCE_KEYS.APP_LANGUAGE]: 'kr'});
 });
 
+test('confirmShortcut only allows ctrlEnter or ctrlS', () => {
+  assert.equal(
+    sanitizeClientPreferencePatch({
+      [CLIENT_PREFERENCE_KEYS.INPUT_CONFIRM_SHORTCUT]: 'ctrlS',
+    })[CLIENT_PREFERENCE_KEYS.INPUT_CONFIRM_SHORTCUT],
+    'ctrlS',
+  );
+  assert.throws(
+    () => sanitizeClientPreferencePatch({
+      [CLIENT_PREFERENCE_KEYS.INPUT_CONFIRM_SHORTCUT]: 'altEnter',
+    }),
+    ClientPreferenceError,
+  );
+});
+
 test('dropdownClickMode only allows cycle or pin', () => {
   assert.equal(
     sanitizeClientPreferencePatch({
