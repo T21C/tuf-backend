@@ -155,15 +155,18 @@ export function parseAutoraterCombined(payload: unknown): AutoraterCombined | nu
 }
 
 export function readStoredCombined(raw: unknown): AutoraterCombined | null {
+  let payload = raw;
   if (typeof raw === 'string') {
     try {
-      return parseAutoraterCombined({ rating: { result: { combined: JSON.parse(raw) } } })
-        ?? parseStoredShape(JSON.parse(raw));
+      payload = JSON.parse(raw);
     } catch {
       return null;
     }
   }
-  return parseStoredShape(raw) ?? parseAutoraterCombined(raw);
+  const row = asRecord(payload);
+  if (!row) return null;
+  if (Object.hasOwn(row, 'models') || typeof row.rating_result === 'string') return parseAutoraterCombined(row);
+  return parseStoredShape(row) ?? parseAutoraterCombined(row);
 }
 
 export function explicitRequestBand(raw: string | null | undefined): RequestBand | null {

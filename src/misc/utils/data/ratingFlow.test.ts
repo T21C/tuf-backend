@@ -133,6 +133,22 @@ test('historical vote-only snapshots keep their tier, including plain ladder rat
   }
 });
 
+test('stored combined snapshots use the same parser for objects and JSON strings', () => {
+  const current = {avg: 'P2', rating_result: 'P2 (P1, P3)', models: [{id: 'a', tier: 'P1'}, {id: 'b', tier: 'P3'}]};
+  const legacy = {avg: 'U7 high', rating_result: 'U7 high (U8, U7, U6, U7)', rr: 'U8', v2: 'U7', v21: 'U6', v22: 'U7'};
+  for (const vote of [current, legacy]) {
+    assert.deepEqual(readStoredCombined(JSON.stringify(vote)), parseAutoraterCombined(vote));
+    assert.deepEqual(readStoredCombined(vote), parseAutoraterCombined(vote));
+  }
+  const summary = {tier: 'G17', value: 37.39, used: ['rr'], rule: 'mean', modelFingerprint: 'old'};
+  assert.deepEqual(readStoredCombined(summary), summary);
+  assert.deepEqual(readStoredCombined(JSON.stringify(summary)), summary);
+  const malformed = {...current, models: null, tier: 'P2'};
+  assert.equal(readStoredCombined(malformed), null);
+  assert.equal(readStoredCombined(JSON.stringify(malformed)), null);
+  assert.equal(readStoredCombined('{'), null);
+});
+
 test('resolveCombinedTier uses the saved AutoRater display string', () => {
   assert.equal(combinedTierFromAutorater('P12 low (P12, P11, P12, P13)'), 'P12');
   assert.equal(combinedTierFromAutorater('Impossible (Impossible, Impossible, Impossible, Impossible)'), 'Impossible');
