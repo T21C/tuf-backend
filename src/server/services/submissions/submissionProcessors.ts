@@ -865,6 +865,13 @@ async function processPassApprove(
     }
 
     if (createdRatingId && levelId) {
+      void autoraterService.autorateRating(createdRatingId).catch(err => {
+        logger.warn('Failed to auto-autorate rating opened by a Q clear', {
+          levelId,
+          ratingId: createdRatingId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
       await CacheInvalidation.invalidateTag('admin:ratings').catch(err =>
         logger.warn('Failed to invalidate admin:ratings cache after pass approve', {
           error: err instanceof Error ? err.message : String(err),

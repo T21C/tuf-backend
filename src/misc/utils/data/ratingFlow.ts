@@ -1,5 +1,7 @@
 import { parseQRange, qDifficultyFlow } from '@/misc/utils/data/communityTagEligibility.js';
-import { autoraterLean, autoraterModelLabels, ratingForAverage } from '@/misc/utils/data/autoraterResult.js';
+import {
+  autoraterLean, autoraterModelLabels, hasLegacyAutoraterFields, parseCompactAutoraterResult, ratingForAverage,
+} from '@/misc/utils/data/autoraterResult.js';
 import { parseRatingRange } from '@/misc/utils/data/RatingUtils.js';
 
 export type RatingFlowId = 1 | 2 | 3;
@@ -90,7 +92,7 @@ export function resolveCombinedTier(
     ?? combinedTierFromAutorater(readStoredCombined(storedCombined)?.tier);
 }
 
-/** Raw AutoRater vote, including the four model labels when the V2 string is stored. */
+/** Raw AutoRater vote, including any stored component labels. */
 export function autoraterVoteText(
   details: FlowDetail[],
   autoraterUserId: string | null,
@@ -114,18 +116,22 @@ export function autoraterHideBand(rating: string | null | undefined): 'P' | 'G' 
 export function parseAutoraterCombined(payload: unknown): AutoraterCombined | null {
   const root = asRecord(payload);
   if (!root) return null;
+  if (Object.hasOwn(root, 'models') || (typeof root.rating_result === 'string' && hasLegacyAutoraterFields(root))) {
+    const compact = parseCompactAutoraterResult(root);
+    if (!compact) return null;
+    return {
+      tier: compact.tier,
+      value: null,
+      used: compact.labels,
+      rule: compact.avg,
+      modelFingerprint: null,
+    };
+  }
+  // Some historical snapshots saved only the display string or a plain ladder tier.
   if (typeof root.rating_result === 'string') {
     const tier = combinedTierFromAutorater(root.rating_result);
     if (!tier) return null;
-    const used = [root.rr, root.v2, root.v21, root.v22]
-      .filter((item): item is string => typeof item === 'string' && item.length > 0);
-    return {
-      tier,
-      value: null,
-      used,
-      rule: typeof root.avg === 'string' ? root.avg : '',
-      modelFingerprint: null,
-    };
+    return {tier, value: null, used: [], rule: typeof root.avg === 'string' ? root.avg : '', modelFingerprint: null};
   }
   const rating = asRecord(root.rating) ?? root;
   const result = asRecord(rating.result);
@@ -149,15 +155,18 @@ export function parseAutoraterCombined(payload: unknown): AutoraterCombined | nu
 }
 
 export function readStoredCombined(raw: unknown): AutoraterCombined | null {
+  let payload = raw;
   if (typeof raw === 'string') {
     try {
-      return parseAutoraterCombined({ rating: { result: { combined: JSON.parse(raw) } } })
-        ?? parseStoredShape(JSON.parse(raw));
+      payload = JSON.parse(raw);
     } catch {
       return null;
     }
   }
-  return parseStoredShape(raw) ?? parseAutoraterCombined(raw);
+  const row = asRecord(payload);
+  if (!row) return null;
+  if (Object.hasOwn(row, 'models') || typeof row.rating_result === 'string') return parseAutoraterCombined(row);
+  return parseStoredShape(row) ?? parseAutoraterCombined(row);
 }
 
 export function explicitRequestBand(raw: string | null | undefined): RequestBand | null {
