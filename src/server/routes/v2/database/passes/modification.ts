@@ -52,7 +52,7 @@ router.put(
   ApiDoc({
     operationId: 'updatePass',
     summary: 'Update pass',
-    description: 'Update a pass by ID (super admin). Body: levelId, vidUploadTime, speed, feelingRating, expectedRating, details, vidTitle, videoLink, is12K, is16K, isNoHoldTap, accuracy, scoreV2, isDeleted, judgements, playerId, isAnnounced, isDuplicate, isAdofaiV2, adofaiVersion, isXPerfectMode. Recalculates accuracy/score when judgements or era/X-Perfect fields provided.',
+    description: 'Update a pass by ID (super admin). Body: levelId, vidUploadTime, speed, feelingRating, expectedRating, details, vidTitle, videoLink, is12K, is16K, isNoHoldTap, accuracy, scoreV2, isDeleted, judgements, playerId, isAnnounced, isDuplicate, isAdofaiV2, adofaiVersion, isXPerfectMode, isXPerfectCombined. Recalculates accuracy/score when judgements or era/X-Perfect fields provided.',
     tags: ['Passes'],
     security: ['bearerAuth'],
     params: { id: idParamSpec },
@@ -98,6 +98,7 @@ router.put(
         isAdofaiV2,
         adofaiVersion,
         isXPerfectMode,
+        isXPerfectCombined,
       } = req.body;
 
 
@@ -191,10 +192,13 @@ router.put(
             : parseAdofaiVersion(pass.adofaiVersion);
       const resolvedXPerfectMode =
         isXPerfectMode !== undefined ? !!isXPerfectMode : !!pass.isXPerfectMode;
+      const resolvedXPerfectCombined =
+        isXPerfectCombined !== undefined ? !!isXPerfectCombined : !!pass.isXPerfectCombined;
       const shouldRecalcJudgements =
         !!judgements ||
         adofaiVersion !== undefined ||
         isXPerfectMode !== undefined ||
+        isXPerfectCombined !== undefined ||
         isAdofaiV2 !== undefined;
 
       if (shouldRecalcJudgements) {
@@ -206,6 +210,7 @@ router.put(
           judgements: rawJudgements,
           adofaiVersion: resolvedAdofaiVersion,
           isXPerfectMode: resolvedXPerfectMode,
+          isXPerfectCombined: resolvedXPerfectCombined,
           passMetaFlags: pass.passMetaFlags,
           midspinCount: (levelData as { midspinCount?: unknown } | null)?.midspinCount,
         });
@@ -293,6 +298,7 @@ router.put(
             isAdofaiV2: prepared.isAdofaiV2,
             adofaiVersion: resolvedAdofaiVersion,
             isXPerfectMode: prepared.isXPerfectMode,
+            isXPerfectCombined: prepared.isXPerfectCombined,
             passMetaFlags: prepared.passMetaFlagsDb,
             isWrongJudgement: isWrongJudgementFromChart(
               prepared.judgements,

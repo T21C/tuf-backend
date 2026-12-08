@@ -109,14 +109,31 @@ export function isAsymmetry(raw: JudgementBuckets, xMode: boolean): boolean {
   return buckets.some((count) => count > perfects) && judgementTotal(raw) > 0;
 }
 
-/** Exactly `count` in one bucket that is neither perfects nor misses. */
-export function hasGamma(raw: JudgementBuckets, count: number): boolean {
+/**
+ * Exactly `count` in one bucket that is neither perfects nor misses.
+ * Combined X-Perfect stores Perfect− + Perfect+ in `perfectMinus`, so those
+ * buckets are not a single directional judgement.
+ */
+export function hasGamma(
+  raw: JudgementBuckets,
+  count: number,
+  options?: { combinedPerfects?: boolean },
+): boolean {
+  const skipSides = !!options?.combinedPerfects;
   return (
     raw.earlySingle === count ||
     raw.ePerfect === count ||
     raw.lPerfect === count ||
     raw.lateSingle === count ||
-    raw.perfectMinus === count ||
-    raw.perfectPlus === count
+    (!skipSides && (raw.perfectMinus === count || raw.perfectPlus === count))
   );
+}
+
+/** Side perfects are unknown when the intermediate X-Perfect screen was used. */
+export function exposedSidePerfects(
+  raw: JudgementBuckets,
+  combined: boolean,
+): { perfectMinus: number | null; perfectPlus: number | null } {
+  if (combined) return { perfectMinus: null, perfectPlus: null };
+  return { perfectMinus: raw.perfectMinus, perfectPlus: raw.perfectPlus };
 }

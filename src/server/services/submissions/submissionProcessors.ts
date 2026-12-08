@@ -651,6 +651,7 @@ async function approvePassSubmission(
     judgements: unwrapJudgements(judgements),
     adofaiVersion: parseAdofaiVersion(flags.adofaiVersion),
     isXPerfectMode: !!flags.isXPerfectMode,
+    isXPerfectCombined: !!flags.isXPerfectCombined,
     passMetaFlags: flags.passMetaFlags,
     midspinCount: (level as { midspinCount?: unknown }).midspinCount,
   });
@@ -703,6 +704,7 @@ async function approvePassSubmission(
     isAdofaiV2: prepared.isAdofaiV2,
     adofaiVersion: parseAdofaiVersion(flags.adofaiVersion),
     isXPerfectMode: prepared.isXPerfectMode,
+    isXPerfectCombined: prepared.isXPerfectCombined,
     passMetaFlags: prepared.passMetaFlagsDb,
     feelingRating: submission.feelingDifficulty || null,
     expectedRating: submission.expectedDifficulty || null,

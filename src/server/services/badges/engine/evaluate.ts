@@ -14,6 +14,7 @@ import {
 } from './difficultyCoverage.js';
 import { difficultyFamily, difficultyNumber, identityKey, type IdentityMode, type LinkInfo } from './identity.js';
 import {
+  exposedSidePerfects,
   hasGamma,
   isAsymmetry,
   isPpMinusOne,
@@ -49,6 +50,8 @@ export type PassFact = {
   isWorldsFirst: boolean;
   isWorldsFirstPP: boolean;
   isXPerfectMode: boolean;
+  /** Perfect− and Perfect+ were entered as one Perfect count, stored in perfectMinus. */
+  isXPerfectCombined?: boolean;
   ancient: boolean;
   judgements: JudgementBuckets;
   difficultyAtName: string;
@@ -203,8 +206,7 @@ function passFormulaContext(pass: PassFact, chart: ChartFact | undefined): Formu
     misses: sheet.earlyDouble,
     perfects: perfectCount(sheet, pass.isXPerfectMode),
     perfect: sheet.perfect,
-    perfectMinus: sheet.perfectMinus,
-    perfectPlus: sheet.perfectPlus,
+    ...exposedSidePerfects(sheet, !!pass.isXPerfectCombined),
     earlies: sheet.earlySingle,
     lates: sheet.lateSingle,
     ePerfect: sheet.ePerfect,
@@ -282,8 +284,12 @@ function passMatchesPattern(pass: PassFact, chart: ChartFact | undefined, patter
   if (pattern.technicallyPure && !isTechnicallyPure(sheet)) return false;
   if (pattern.noPerfects && (perfectCount(sheet, pass.isXPerfectMode) !== 0 || judgementTotal(sheet) <= 0)) return false;
   if (pattern.asymmetry && !isAsymmetry(sheet, pass.isXPerfectMode)) return false;
-  if (pattern.gamma != null && !hasGamma(sheet, pattern.gamma)) return false;
-  if (pattern.bucketEquals && sheet[pattern.bucketEquals.bucket] !== pattern.bucketEquals.count) return false;
+  if (pattern.gamma != null && !hasGamma(sheet, pattern.gamma, { combinedPerfects: !!pass.isXPerfectCombined })) return false;
+  if (pattern.bucketEquals) {
+    const { bucket, count } = pattern.bucketEquals;
+    const splitUnknown = !!pass.isXPerfectCombined && (bucket === 'perfectMinus' || bucket === 'perfectPlus');
+    if (splitUnknown || sheet[bucket] !== count) return false;
+  }
   if (pattern.judgementPattern) {
     const line = [
       sheet.earlyDouble, sheet.earlySingle, sheet.ePerfect, sheet.perfect,
@@ -1037,8 +1043,7 @@ function clearRecord(def: BadgeDraft, input: OwnerInput, pass: PassFact): Value 
       ePerfect: sheet.ePerfect,
       lPerfect: sheet.lPerfect,
       perfect: sheet.perfect,
-      perfectMinus: sheet.perfectMinus,
-      perfectPlus: sheet.perfectPlus,
+      ...exposedSidePerfects(sheet, !!pass.isXPerfectCombined),
       purePerfect: pure,
       ppMinusOne: isPpMinusOne(sheet, pass.isXPerfectMode),
       noMisses: sheet.earlyDouble === 0 && judgementTotal(sheet) > 0,

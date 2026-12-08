@@ -1068,6 +1068,7 @@ impact_calc AS (
       'isAdofaiV2',
       'adofaiVersion',
       'isXPerfectMode',
+      'isXPerfectCombined',
       'isWrongJudgement',
       'passMetaFlags',
       'isHidden',

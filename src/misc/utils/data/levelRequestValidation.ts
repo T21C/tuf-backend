@@ -64,14 +64,6 @@ export const TERMINAL_LEVEL_REQUEST_STATUSES: LevelRequestStatus[] = [
   'completed_unchanged',
 ];
 
-export const RERATE_COOLDOWN_STATUSES: LevelRequestStatus[] = [
-  'rejected',
-  'withdrawn',
-  'completed',
-  'completed_changed',
-  'completed_unchanged',
-];
-
 export const COMPLETED_LEVEL_REQUEST_STATUSES: LevelRequestStatus[] = [
   'rejected',
   'withdrawn',
@@ -80,7 +72,8 @@ export const COMPLETED_LEVEL_REQUEST_STATUSES: LevelRequestStatus[] = [
   'completed_unchanged',
 ];
 
-export const RERATE_COOLDOWN_MS = 15 * 60 * 1000;
+/** After the latest confirmed rating of that kind, the level cannot be requested for another rerate until this window ends. */
+export const RERATE_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000;
 export const LEVEL_REFERENCE_ID_LIMIT = 40;
 
 export const INFO_CHANGE_KINDS = [
@@ -106,6 +99,10 @@ export function isLevelRequestType(value: unknown): value is LevelRequestType {
 
 export function isCurationRequestType(type: string): type is 'curation' | 'curation_rerate' {
   return type === 'curation' || type === 'curation_rerate';
+}
+
+export function isRerateCooldownType(type: string): type is 'rerate' | 'curation_rerate' {
+  return type === 'rerate' || type === 'curation_rerate';
 }
 
 export function isReportRequestType(type: string): type is 'level_report' | 'pass_report' {
@@ -427,9 +424,9 @@ export function collectLevelReferenceIds(text: string): number[] {
   return ids;
 }
 
-export function rerateCooldownRemainingMs(resolvedAt: Date | string | null | undefined, now = Date.now()): number {
-  if (!resolvedAt) return 0;
-  const at = new Date(resolvedAt).getTime();
+export function rerateCooldownRemainingMs(confirmedAt: Date | string | null | undefined, now = Date.now()): number {
+  if (!confirmedAt) return 0;
+  const at = new Date(confirmedAt).getTime();
   if (Number.isNaN(at)) return 0;
   return Math.max(0, RERATE_COOLDOWN_MS - (now - at));
 }

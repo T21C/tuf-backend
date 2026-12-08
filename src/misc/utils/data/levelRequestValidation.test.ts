@@ -35,6 +35,7 @@ import {
   isTerminalLevelRequestStatus,
   rerateCooldownRemainingMs,
   RERATE_COOLDOWN_MS,
+  isRerateCooldownType,
   statusAllowedForType,
 } from './levelRequestValidation.js';
 
@@ -79,13 +80,21 @@ test('an open rerate blocks another until it is terminal', () => {
   assert.equal(isOpenLevelRequestStatus('completed_unchanged'), false);
 });
 
-test('rerate cooldown is 15 minutes after a terminal request', () => {
-  const resolved = new Date('2026-10-13T12:00:00.000Z');
-  const during = resolved.getTime() + 5 * 60 * 1000;
-  const after = resolved.getTime() + RERATE_COOLDOWN_MS + 1;
-  assert.ok(rerateCooldownRemainingMs(resolved, during) > 0);
-  assert.equal(rerateCooldownRemainingMs(resolved, after), 0);
+test('rerate cooldown lasts 3 days from the rating confirmedAt', () => {
+  assert.equal(RERATE_COOLDOWN_MS, 3 * 24 * 60 * 60 * 1000);
+  const confirmedAt = new Date('2026-10-13T12:00:00.000Z');
+  const during = confirmedAt.getTime() + 2 * 24 * 60 * 60 * 1000;
+  const after = confirmedAt.getTime() + RERATE_COOLDOWN_MS + 1;
+  assert.ok(rerateCooldownRemainingMs(confirmedAt, during) > 0);
+  assert.equal(rerateCooldownRemainingMs(confirmedAt, after), 0);
   assert.equal(rerateCooldownRemainingMs(null, during), 0);
+});
+
+test('only rating and curation rerates use the cooldown', () => {
+  assert.equal(isRerateCooldownType('rerate'), true);
+  assert.equal(isRerateCooldownType('curation_rerate'), true);
+  assert.equal(isRerateCooldownType('curation'), false);
+  assert.equal(isRerateCooldownType('info_change'), false);
 });
 
 test('completion compares frozen difficulty with the settled difficulty only', () => {
