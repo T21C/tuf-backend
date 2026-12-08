@@ -776,7 +776,7 @@ export async function passSubmissionHook(
     `${pass.flags?.isXPerfectMode ? 'X-Perfect  |  ' : ''}`
   ).replace(/\|\s*$/, '');
   const judgementLine = sanitizedJudgements
-    ? formatJudgementAnsi(sanitizedJudgements, pass.flags?.isXPerfectMode)
+    ? formatJudgementAnsi(sanitizedJudgements, pass.flags?.isXPerfectMode, pass.flags?.isXPerfectCombined)
     : '';
 
   const team = level?.team ? `Level by ${level?.team}` : null;

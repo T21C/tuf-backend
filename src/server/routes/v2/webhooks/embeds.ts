@@ -211,7 +211,7 @@ export async function createClearEmbed(
     `${pass.isXPerfectMode ? 'X-Perfect  |  ' : ''}`
   ).replace(/\|\s*$/, '');
   const judgementLine = pass.judgements
-    ? formatJudgementAnsi(pass.judgements, pass.isXPerfectMode)
+    ? formatJudgementAnsi(pass.judgements, pass.isXPerfectMode, pass.isXPerfectCombined)
     : '';
 
   const team = level?.team ? `Level by ${level?.team}` : null;

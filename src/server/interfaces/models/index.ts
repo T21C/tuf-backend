@@ -165,6 +165,7 @@ export interface IPass extends IBaseModel {
   adofaiVersion: number;
   passMetaFlags?: bigint | number | string;
   isXPerfectMode?: boolean;
+  isXPerfectCombined?: boolean;
   isWrongJudgement?: boolean;
   likes: number;
   createdAt: Date;
@@ -304,6 +305,7 @@ export interface IPassSubmissionFlags {
   adofaiVersion: number;
   passMetaFlags?: bigint | number | string;
   isXPerfectMode: boolean;
+  isXPerfectCombined: boolean;
 }
 
 export interface IPassSubmission extends IBaseModel {

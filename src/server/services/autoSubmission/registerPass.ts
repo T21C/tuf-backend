@@ -85,6 +85,7 @@ export async function registerAutoSubmission(input: RegistrationInput): Promise<
       isAdofaiV2: result.isAdofaiV2,
       adofaiVersion: result.adofaiVersion,
       isXPerfectMode: result.isXPerfectMode,
+      isXPerfectCombined: result.isXPerfectCombined,
       passMetaFlags: result.passMetaFlags,
       submissionSource: 'auto_submission',
       autoSubmissionRunId: input.run_id,

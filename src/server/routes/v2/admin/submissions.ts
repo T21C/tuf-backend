@@ -1294,6 +1294,7 @@ router.put(
               isAdofaiV2: { type: 'boolean' },
               adofaiVersion: { type: 'integer' },
               isXPerfectMode: { type: 'boolean' },
+              isXPerfectCombined: { type: 'boolean' },
             },
           },
         },
@@ -1421,6 +1422,7 @@ router.put(
           isAdofaiV2: boolean;
           adofaiVersion: number;
           isXPerfectMode: boolean;
+          isXPerfectCombined: boolean;
         }> = {};
         if (Object.prototype.hasOwnProperty.call(f, 'is12K')) {
           patch.is12K = f.is12K === true || f.is12K === 'true';
@@ -1438,8 +1440,12 @@ router.put(
           patch.isAdofaiV2 = f.isAdofaiV2 === true || f.isAdofaiV2 === 'true';
           patch.adofaiVersion = patch.isAdofaiV2 ? 1 : parseAdofaiVersion(submission.flags.adofaiVersion);
         }
+        if (Object.prototype.hasOwnProperty.call(f, 'isXPerfectCombined')) {
+          patch.isXPerfectCombined = f.isXPerfectCombined === true || f.isXPerfectCombined === 'true';
+        }
         if (Object.prototype.hasOwnProperty.call(f, 'isXPerfectMode')) {
           patch.isXPerfectMode = f.isXPerfectMode === true || f.isXPerfectMode === 'true';
+          if (!patch.isXPerfectMode) patch.isXPerfectCombined = false;
         }
         if (Object.keys(patch).length > 0) {
           await submission.flags.update(patch, { transaction });
@@ -1468,6 +1474,7 @@ router.put(
           judgements: unwrapJudgements(judgements),
           adofaiVersion: parseAdofaiVersion(flags.adofaiVersion),
           isXPerfectMode: !!flags.isXPerfectMode,
+          isXPerfectCombined: !!flags.isXPerfectCombined,
           passMetaFlags: flags.passMetaFlags,
           midspinCount: (level as { midspinCount?: unknown }).midspinCount,
         });
@@ -1476,6 +1483,7 @@ router.put(
           {
             isAdofaiV2: prepared.isAdofaiV2,
             isXPerfectMode: prepared.isXPerfectMode,
+            isXPerfectCombined: prepared.isXPerfectCombined,
             passMetaFlags: prepared.passMetaFlagsDb,
           },
           { transaction },

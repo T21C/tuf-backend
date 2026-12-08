@@ -47,6 +47,7 @@ class Pass
   declare adofaiVersion: number;
   declare passMetaFlags: bigint | number | string;
   declare isXPerfectMode: boolean;
+  declare isXPerfectCombined: boolean;
   declare isWrongJudgement: boolean;
   declare likes: number;
   declare createdAt: Date;
@@ -232,6 +233,12 @@ Pass.init(
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: false,
+    },
+    isXPerfectCombined: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      comment: 'Intermediate X-Perfect screen: one Perfect count stored in perfectMinus',
     },
     isWrongJudgement: {
       type: DataTypes.BOOLEAN,

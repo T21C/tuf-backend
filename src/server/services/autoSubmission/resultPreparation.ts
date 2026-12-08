@@ -54,6 +54,7 @@ export function prepareAutoSubmissionResult(
     adofaiVersion: validation.adofai_version,
     isAdofaiV2: prepared.isAdofaiV2,
     isXPerfectMode: prepared.isXPerfectMode,
+    isXPerfectCombined: prepared.isXPerfectCombined,
     passMetaFlags: prepared.passMetaFlagsDb,
     midspinDecrement: prepared.decrement,
   };

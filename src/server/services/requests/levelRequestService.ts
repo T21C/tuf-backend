@@ -49,6 +49,7 @@ import {curationFlowForRequestType} from '@/misc/utils/data/curationFlow.js';
 import {broadcastRatingUpsert, buildLevelUpdateSseData} from '@/server/services/ratings/ratingListService.js';
 import {CacheInvalidation} from '@/server/middleware/cache.js';
 import Rating from '@/models/levels/Rating.js';
+import CurationRating from '@/models/curations/CurationRating.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
 import {parseLargeText} from '@/misc/utils/textLimits.js';
 import {
@@ -56,7 +57,6 @@ import {
   INFO_CHANGE_KINDS,
   LEVEL_REQUEST_TYPES,
   RATING_LINK_STATUSES,
-  RERATE_COOLDOWN_STATUSES,
   TERMINAL_LEVEL_REQUEST_STATUSES,
   actionsForRequest,
   canonicalLevelRequestStatus,
@@ -68,6 +68,7 @@ import {
   curationRequestIssue,
   curationRequestTypeForLevel,
   isCurationRequestType,
+  isRerateCooldownType,
   isLevelRequestAction,
   isLevelRequestStatus,
   isLevelRequestType,
@@ -400,21 +401,43 @@ function assertCurationRequestSlot(type: LevelRequestType, hasCuration: boolean)
   throw new LevelRequestError(400, 'no_curation', 'This level has no curation yet');
 }
 
-async function assertRerateCooldown(levelId: number) {
-  const recent = await LevelRequest.findOne({
-    where: {
-      levelId,
-      type: 'rerate',
-      status: {[Op.in]: RERATE_COOLDOWN_STATUSES},
-      resolvedAt: {[Op.not]: null},
-    },
-    order: [['resolvedAt', 'DESC']],
-    attributes: ['resolvedAt'],
-  });
-  const remaining = rerateCooldownRemainingMs(recent?.resolvedAt ?? null);
-  if (remaining > 0) {
-    throw new LevelRequestError(429, 'cooldown', 'This level can be requested again after the cooldown');
+async function latestRatingConfirmedAt(levelId: number, type: 'rerate' | 'curation_rerate'): Promise<Date | null> {
+  if (type === 'rerate') {
+    const row = await Rating.findOne({
+      where: {levelId, confirmedAt: {[Op.not]: null}},
+      order: [['confirmedAt', 'DESC']],
+      attributes: ['confirmedAt'],
+    });
+    return row?.confirmedAt ?? null;
   }
+  const row = await CurationRating.findOne({
+    where: {levelId, confirmedAt: {[Op.not]: null}},
+    order: [['confirmedAt', 'DESC']],
+    attributes: ['confirmedAt'],
+  });
+  return row?.confirmedAt ?? null;
+}
+
+async function assertRerateCooldown(levelId: number, type: 'rerate' | 'curation_rerate') {
+  const confirmedAt = await latestRatingConfirmedAt(levelId, type);
+  const now = Date.now();
+  const remainingMs = rerateCooldownRemainingMs(confirmedAt, now);
+  if (remainingMs > 0) {
+    throw new LevelRequestError(429, 'cooldown', 'This level can be requested again after the cooldown', {
+      remainingMs,
+      availableAt: new Date(now + remainingMs).toISOString(),
+    });
+  }
+}
+
+function cooldownFields(error: unknown): {availableAt?: string; remainingMs?: number} {
+  if (!(error instanceof LevelRequestError) || error.code !== 'cooldown' || !error.details) return {};
+  const availableAt = error.details.availableAt;
+  const remainingMs = error.details.remainingMs;
+  return {
+    ...(typeof availableAt === 'string' ? {availableAt} : {}),
+    ...(typeof remainingMs === 'number' && Number.isFinite(remainingMs) ? {remainingMs} : {}),
+  };
 }
 
 function requestedRatingOf(request: LevelRequest): string {
@@ -1214,7 +1237,7 @@ export async function createLevelRequest(
   } else {
     await assertNoOpenRequest(levelId, type, user.id);
   }
-  if (type === 'rerate') await assertRerateCooldown(levelId);
+  if (isRerateCooldownType(type)) await assertRerateCooldown(levelId, type);
   const reason = readReason(type, body.reason);
   let ingested: IngestedLevelZip | null = null;
   let saved = false;
@@ -1487,7 +1510,13 @@ export async function levelRequestEligibility(
 ) {
   const player = await loadViewerPlayer(user);
   const types: LevelRequestType[] = [...LEVEL_REQUEST_TYPES];
-  const result: Record<string, {allowed: boolean; code: string | null; own?: boolean}> = {};
+  const result: Record<string, {
+    allowed: boolean;
+    code: string | null;
+    own?: boolean;
+    availableAt?: string;
+    remainingMs?: number;
+  }> = {};
   let level: Level | null = null;
   try {
     level = await loadLevelOrThrow(levelId);
@@ -1506,7 +1535,6 @@ export async function levelRequestEligibility(
       if (type === 'rerate') {
         assertRerateBanClear(user, player);
         assertNotReferenceLevel(isReference);
-        await assertRerateCooldown(levelId);
         assertNotOnRatingPage(level);
       }
       if (isCurationRequestType(type)) {
@@ -1524,6 +1552,7 @@ export async function levelRequestEligibility(
       } else {
         await assertNoOpenRequest(level.id, type, user.id);
       }
+      if (isRerateCooldownType(type)) await assertRerateCooldown(level.id, type);
       result[type] = {allowed: true, code: null};
     } catch (error) {
       const own = error instanceof LevelRequestError && typeof error.details?.own === 'boolean'
@@ -1533,6 +1562,7 @@ export async function levelRequestEligibility(
         allowed: false,
         code: error instanceof LevelRequestError ? error.code : 'error',
         ...(own !== undefined ? {own} : {}),
+        ...cooldownFields(error),
       };
     }
   }

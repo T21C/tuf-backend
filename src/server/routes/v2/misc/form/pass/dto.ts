@@ -32,6 +32,7 @@ export interface PassFormSanitised {
   isAdofaiV2: boolean;
   adofaiVersion: AdofaiVersion;
   isXPerfectMode: boolean;
+  isXPerfectCombined: boolean;
   judgements: ReturnType<typeof sanitizeJudgements>;
 }
 
@@ -105,6 +106,7 @@ export function parseAndSanitizePassForm(body: Record<string, unknown>): PassFor
   const adofaiVersion = resolveSubmitAdofaiVersion(body);
   const isAdofaiV2 = adofaiVersion === 1;
   const isXPerfectMode = asBool(body.isXPerfectMode);
+  const isXPerfectCombined = asBool(body.isXPerfectCombined);
   const passerRequest = asBool(body.passerRequest);
   const expectedDifficulty = optionalSanitizedText(body, 'expectedDifficulty');
   const details = sanitizePassDetails(body.details);
@@ -137,6 +139,7 @@ export function parseAndSanitizePassForm(body: Record<string, unknown>): PassFor
     isAdofaiV2,
     adofaiVersion,
     isXPerfectMode,
+    isXPerfectCombined,
     judgements,
   };
 }

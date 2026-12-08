@@ -50,6 +50,7 @@ export function buildPassIndexDocument(pass: Pass): any {
     xaccuracy: Number.isFinite(xaccuracy) ? xaccuracy : null,
     adofaiVersion: Number(p.adofaiVersion) || 2,
     isXPerfectMode: !!p.isXPerfectMode,
+    isXPerfectCombined: !!p.isXPerfectCombined,
     isWrongJudgement: !!p.isWrongJudgement,
     passMetaFlags: Number(p.passMetaFlags) || 0,
     vidTitle: puaOrNull(p.vidTitle),

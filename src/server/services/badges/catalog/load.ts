@@ -177,13 +177,14 @@ export async function loadBadgeCatalog(options: {
     id: number; playerId: number; levelId: number; diffNowId: number; speed: number | null; keyCount: number | null;
     vidUploadTime: Date | null; createdAt: Date; accuracy: number | null; scoreV2: number | null;
     isWorldsFirst: number | null; isWorldsFirstPP: number | null; isXPerfectMode: number | null;
+    isXPerfectCombined: number | null;
     earlyDouble: number | null; earlySingle: number | null; ePerfect: number | null;
     perfectMinus: number | null; perfect: number | null; perfectPlus: number | null;
     lPerfect: number | null; lateSingle: number | null; lateDouble: number | null;
     diffNowName: string; levelLengthInMs: number | null; snapDiffId: number | null;
   }>(`
     SELECT p.id, p.playerId, p.levelId, l.diffId AS diffNowId, p.speed, p.keyCount, p.vidUploadTime, p.createdAt,
-      p.accuracy, p.scoreV2, p.isWorldsFirst, p.isWorldsFirstPP, p.isXPerfectMode,
+      p.accuracy, p.scoreV2, p.isWorldsFirst, p.isWorldsFirstPP, p.isXPerfectMode, p.isXPerfectCombined,
       j.earlyDouble, j.earlySingle, j.ePerfect, j.perfectMinus, j.perfect, j.perfectPlus,
       j.lPerfect, j.lateSingle, j.lateDouble,
       d.name AS diffNowName, l.levelLengthInMs, s.diffId AS snapDiffId
@@ -232,6 +233,7 @@ export async function loadBadgeCatalog(options: {
       isWorldsFirst: Number(row.isWorldsFirst) === 1,
       isWorldsFirstPP: Number(row.isWorldsFirstPP) === 1,
       isXPerfectMode: Number(row.isXPerfectMode) === 1,
+      isXPerfectCombined: Number(row.isXPerfectCombined) === 1,
       ancient: isAncientPlaceholder(judgements),
       judgements,
       difficultyAtName: atName,

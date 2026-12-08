@@ -65,6 +65,7 @@ class PassSubmissionFlags extends BaseModel {
   declare adofaiVersion: number;
   declare passMetaFlags: bigint | number | string;
   declare isXPerfectMode: boolean;
+  declare isXPerfectCombined: boolean;
 }
 
 PassSubmission.init(
@@ -304,6 +305,11 @@ PassSubmissionFlags.init(
       defaultValue: 0,
     },
     isXPerfectMode: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    isXPerfectCombined: {
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: false,
