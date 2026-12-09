@@ -170,6 +170,10 @@ export function parseAndSanitizeLevelForm(body: Record<string, unknown>): Parsed
         isNewRequest: r.isNewRequest ?? false,
       }))
     : [];
+  // Charter is the only required credit. VFX, special thanks, and team may be omitted.
+  if (!creatorRequests.some((request) => request.role.toLowerCase() === 'charter')) {
+    errors.push({ field: 'charter', message: 'At least one charter is required' });
+  }
 
   const teamRequestRaw = safeParseJSON<unknown>(body.teamRequest as string | object | null | undefined);
   const teamRequest: TeamRequestLike | null =
