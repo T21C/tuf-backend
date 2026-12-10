@@ -39,6 +39,7 @@
     "backfill:leaderboard-ranks": "cross-env tsx src/misc/scripts/backfillLeaderboardRankHistory.ts",
     "backfill:analysis-by-tag": "cross-env tsx src/misc/scripts/backfillAnalysisByTag.ts",
     "backfill:rating-accuracy": "cross-env tsx src/misc/scripts/backfillRatingAccuracy.ts",
+    "backfill:pass-duplicates": "cross-env tsx src/misc/scripts/backfillPassDuplicateGuesses.ts",
     "seed:mods": "cross-env tsx src/misc/scripts/seedModsCatalog.ts",
     "seed:keyboard-rankers": "cross-env tsx src/misc/scripts/seedKeyboardRankers.ts",
     "auto-submission:operator": "cross-env tsx src/misc/scripts/autoSubmissionOperator.ts",

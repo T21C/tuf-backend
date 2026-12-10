@@ -144,6 +144,7 @@ export function buildLevelIndexDocument(level: Level): any {
     song: pua(legacySongForIndex),
     artist: pua(l.artist),
     songId: l.songId || null,
+    songPassDedupDisabled: Boolean(l.songPassDedupDisabled),
     suffix: puaOrNull(l.suffix),
     songObject: songObject
       ? {
