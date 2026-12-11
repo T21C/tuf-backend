@@ -79,7 +79,9 @@ async function guessForLevelPool(
     playerId: number;
     levelId: number;
     scoreV2: number;
+    accuracy: number;
     transaction: Transaction;
+    exemptPurePerfect?: boolean;
   },
 ): Promise<ChartLinkDuplicateGuess> {
   if (poolLevelIds.length < 2) {
@@ -91,7 +93,16 @@ async function guessForLevelPool(
       playerId: params.playerId,
       levelId: {[Op.in]: poolLevelIds},
     },
-    attributes: ['id', 'levelId', 'scoreV2', 'isDuplicate', 'isDuplicateOverridden', 'isDeleted', 'isHidden'],
+    attributes: [
+      'id',
+      'levelId',
+      'scoreV2',
+      'accuracy',
+      'isDuplicate',
+      'isDuplicateOverridden',
+      'isDeleted',
+      'isHidden',
+    ],
     transaction: params.transaction,
   });
 
@@ -99,28 +110,34 @@ async function guessForLevelPool(
     id: null,
     levelId: params.levelId,
     scoreV2: params.scoreV2,
+    accuracy: params.accuracy,
     isDuplicate: false,
     isDuplicateOverridden: false,
   };
 
-  return guessChartLinkDuplicatePasses([
-    ...(poolLevelIds.includes(params.levelId) ? [newPass] : []),
-    ...existing
-      .filter((row) => !row.isDeleted && !row.isHidden)
-      .map((row) => ({
-        id: row.id,
-        levelId: row.levelId,
-        scoreV2: row.scoreV2,
-        isDuplicate: Boolean(row.isDuplicate),
-        isDuplicateOverridden: Boolean(row.isDuplicateOverridden),
-      })),
-  ]);
+  return guessChartLinkDuplicatePasses(
+    [
+      ...(poolLevelIds.includes(params.levelId) ? [newPass] : []),
+      ...existing
+        .filter((row) => !row.isDeleted && !row.isHidden)
+        .map((row) => ({
+          id: row.id,
+          levelId: row.levelId,
+          scoreV2: row.scoreV2,
+          accuracy: row.accuracy,
+          isDuplicate: Boolean(row.isDuplicate),
+          isDuplicateOverridden: Boolean(row.isDuplicateOverridden),
+        })),
+    ],
+    {exemptPurePerfect: params.exemptPurePerfect},
+  );
 }
 
 export async function applyChartLinkDuplicateGuess(params: {
   playerId: number;
   levelId: number;
   scoreV2: number;
+  accuracy: number;
   transaction: Transaction;
 }): Promise<ChartLinkDuplicateApplyResult> {
   const [chartPoolLevelIds, songPoolLevelIds] = await Promise.all([
@@ -129,7 +146,10 @@ export async function applyChartLinkDuplicateGuess(params: {
   ]);
 
   const chartGuess = await guessForLevelPool(chartPoolLevelIds, params);
-  const songGuess = await guessForLevelPool(songPoolLevelIds, params);
+  const songGuess = await guessForLevelPool(songPoolLevelIds, {
+    ...params,
+    exemptPurePerfect: true,
+  });
   const guess = mergeDuplicateGuesses(chartGuess, songGuess);
 
   if (guess.existingPassIds.length > 0) {
@@ -224,6 +244,7 @@ function toExistingPoolPass(row: Pass): ExistingPoolPassCandidate {
     playerId: row.playerId,
     levelId: row.levelId,
     scoreV2: row.scoreV2,
+    accuracy: row.accuracy,
     isDuplicate: Boolean(row.isDuplicate),
     isDuplicateOverridden: Boolean(row.isDuplicateOverridden),
   };
@@ -275,8 +296,11 @@ export async function syncExistingPassDuplicateGuesses(options: {
   if (includeAllChartLinks) {
     scopedLevelIds = uniquePositiveIds([...scopedLevelIds, ...chartPools.flat()]);
   }
-  const poolGroups = [...songPools, ...chartPools];
-  const guessLevelIds = uniquePositiveIds([...poolGroups.flat(), ...scopedLevelIds]);
+  const guessLevelIds = uniquePositiveIds([
+    ...songPools.flat(),
+    ...chartPools.flat(),
+    ...scopedLevelIds,
+  ]);
 
   const empty: SyncExistingPassDuplicatesResult = {
     markedPassIds: [],
@@ -295,13 +319,22 @@ export async function syncExistingPassDuplicateGuesses(options: {
   if (options.playerId != null) passWhere.playerId = options.playerId;
   const rows = await Pass.findAll({
     where: passWhere,
-    attributes: ['id', 'playerId', 'levelId', 'scoreV2', 'isDuplicate', 'isDuplicateOverridden'],
+    attributes: [
+      'id',
+      'playerId',
+      'levelId',
+      'scoreV2',
+      'accuracy',
+      'isDuplicate',
+      'isDuplicateOverridden',
+    ],
   });
   const poolPasses = rows.map(toExistingPoolPass);
   const scopedSet = new Set(scopedLevelIds);
   const scopedPasses = poolPasses.filter((pass) => scopedSet.has(pass.levelId));
   const {markIds, unmarkIds} = duplicateStateUpdates({
-    poolGroups,
+    songPoolGroups: songPools,
+    chartPoolGroups: chartPools,
     poolPasses,
     scopedPasses,
   });

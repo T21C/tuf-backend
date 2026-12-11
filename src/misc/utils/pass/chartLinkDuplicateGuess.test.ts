@@ -80,6 +80,56 @@ describe('guessChartLinkDuplicatePasses', () => {
     ]);
     assert.deepEqual(guess, {markNewPass: false, existingPassIds: []});
   });
+
+  it('still marks a lower pure perfect when exemption is off (chart-link)', () => {
+    const guess = guessChartLinkDuplicatePasses([
+      pass({id: null, levelId: 100, scoreV2: 7000}),
+      pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1}),
+    ]);
+    assert.deepEqual(guess, {markNewPass: false, existingPassIds: [1]});
+  });
+
+  it('does not mark a lower pure perfect when song-link exemption is on', () => {
+    const guess = guessChartLinkDuplicatePasses(
+      [
+        pass({id: null, levelId: 100, scoreV2: 7000}),
+        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1}),
+        pass({id: 2, levelId: 300, scoreV2: 900, accuracy: 0.99}),
+      ],
+      {exemptPurePerfect: true},
+    );
+    assert.deepEqual(guess, {markNewPass: false, existingPassIds: [2]});
+  });
+
+  it('does not mark a new pure perfect as a song-link duplicate', () => {
+    const guess = guessChartLinkDuplicatePasses(
+      [
+        pass({id: null, levelId: 100, scoreV2: 1100, accuracy: 1}),
+        pass({id: 1, levelId: 200, scoreV2: 7000, accuracy: 0.99}),
+      ],
+      {exemptPurePerfect: true},
+    );
+    assert.deepEqual(guess, {markNewPass: false, existingPassIds: []});
+  });
+
+  it('treats floating accuracy at 1 as a pure perfect and missing accuracy as not', () => {
+    const almost = guessChartLinkDuplicatePasses(
+      [
+        pass({id: null, levelId: 100, scoreV2: 7000}),
+        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1 - 1e-9}),
+      ],
+      {exemptPurePerfect: true},
+    );
+    const missing = guessChartLinkDuplicatePasses(
+      [
+        pass({id: null, levelId: 100, scoreV2: 7000}),
+        pass({id: 2, levelId: 200, scoreV2: 1100}),
+      ],
+      {exemptPurePerfect: true},
+    );
+    assert.deepEqual(almost, {markNewPass: false, existingPassIds: []});
+    assert.deepEqual(missing, {markNewPass: false, existingPassIds: [2]});
+  });
 });
 
 function level(
@@ -223,6 +273,26 @@ describe('desiredDuplicatePassIdsForExistingPool', () => {
       [2],
     );
   });
+
+  it('drops already-marked pure perfects when song-link exemption is on', () => {
+    assert.deepEqual(
+      desiredDuplicatePassIdsForExistingPool(
+        [
+          existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000}),
+          existingPass({
+            id: 2,
+            playerId: 10,
+            levelId: 200,
+            scoreV2: 1100,
+            accuracy: 1,
+            isDuplicate: true,
+          }),
+        ],
+        {exemptPurePerfect: true},
+      ),
+      [],
+    );
+  });
 });
 
 describe('duplicateStateUpdates', () => {
@@ -268,6 +338,67 @@ describe('duplicateStateUpdates', () => {
           scoreV2: 1100,
           isDuplicate: true,
           isDuplicateOverridden: true,
+        }),
+      ],
+    });
+    assert.deepEqual(update, {markIds: [], unmarkIds: []});
+  });
+
+  it('unmarks a song-linked pure perfect while still marking a non-PP sibling', () => {
+    const update = duplicateStateUpdates({
+      songPoolGroups: [[100, 200, 300]],
+      poolPasses: [
+        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000, accuracy: 0.99}),
+        existingPass({
+          id: 2,
+          playerId: 10,
+          levelId: 200,
+          scoreV2: 1100,
+          accuracy: 1,
+          isDuplicate: true,
+        }),
+        existingPass({id: 3, playerId: 10, levelId: 300, scoreV2: 900, accuracy: 0.98}),
+      ],
+      scopedPasses: [
+        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000, accuracy: 0.99}),
+        existingPass({
+          id: 2,
+          playerId: 10,
+          levelId: 200,
+          scoreV2: 1100,
+          accuracy: 1,
+          isDuplicate: true,
+        }),
+        existingPass({id: 3, playerId: 10, levelId: 300, scoreV2: 900, accuracy: 0.98}),
+      ],
+    });
+    assert.deepEqual(update, {markIds: [3], unmarkIds: [2]});
+  });
+
+  it('keeps a chart-linked pure perfect marked even when the song pool would exempt it', () => {
+    const update = duplicateStateUpdates({
+      songPoolGroups: [[100, 200]],
+      chartPoolGroups: [[200, 400]],
+      poolPasses: [
+        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000, accuracy: 0.99}),
+        existingPass({
+          id: 2,
+          playerId: 10,
+          levelId: 200,
+          scoreV2: 1100,
+          accuracy: 1,
+          isDuplicate: true,
+        }),
+        existingPass({id: 4, playerId: 10, levelId: 400, scoreV2: 9000, accuracy: 0.99}),
+      ],
+      scopedPasses: [
+        existingPass({
+          id: 2,
+          playerId: 10,
+          levelId: 200,
+          scoreV2: 1100,
+          accuracy: 1,
+          isDuplicate: true,
         }),
       ],
     });

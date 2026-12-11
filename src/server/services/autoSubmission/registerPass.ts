@@ -70,6 +70,7 @@ export async function registerAutoSubmission(input: RegistrationInput): Promise<
       playerId: user.playerId,
       levelId: level.id,
       scoreV2: result.scoreV2,
+      accuracy: result.accuracy,
       transaction,
     });
     const pass = await Pass.create({

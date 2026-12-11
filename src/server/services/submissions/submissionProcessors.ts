@@ -687,6 +687,7 @@ async function approvePassSubmission(
     playerId: submission.assignedPlayerId,
     levelId: submission.levelId,
     scoreV2,
+    accuracy,
     transaction,
   });
 
