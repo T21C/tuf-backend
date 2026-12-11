@@ -10,7 +10,6 @@ export const LEVEL_PAYLOAD_SWAP_FIELDS = [
   'song',
   'artist',
   'songId',
-  'songPassDedupDisabled',
   'suffix',
   'diffId',
   'baseScore',

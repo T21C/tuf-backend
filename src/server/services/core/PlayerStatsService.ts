@@ -21,7 +21,7 @@ import LevelCredit from '@/models/levels/LevelCredit.js';
 import Team from '@/models/credits/Team.js';
 import { roleSyncService } from '../accounts/RoleSyncService.js';
 import dotenv from 'dotenv';
-import { playerStatsQuery } from '@/server/services/elasticsearch/misc/playerStatsQuery.js';
+import {computePlayerScores} from '@/server/services/players/PlayerScoreService.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
 import { getRankedScoreRanksForHits } from '@/server/services/elasticsearch/search/players/playerSearch.js';
 import { resolvePassBinds } from '@/server/services/keyboards/keyboardSetupService.js';
@@ -63,9 +63,6 @@ export class PlayerStatsService {
   private static instance: PlayerStatsService;
   private isInitialized = false;
   private modifierService: ModifierService | null = null;
-  // Still used by a handful of pass-impact analytics reads below (currentStats/previousStats).
-  private statsQuery = playerStatsQuery;
-
 
   private constructor() {
     this.modifierService = ModifierService.getInstance();
@@ -522,22 +519,13 @@ export class PlayerStatsService {
         type: QueryTypes.SELECT,
       }) as {id: number, scoreV2: number}[];
 
-    const currentStats = await sequelize.query(this.statsQuery, {
-      replacements: {
-        playerIds: [pass.player?.id || 0],
-        excludedLevelIds: null,
-        excludedPassIds: null,
-      },
-      type: QueryTypes.SELECT,
-    }).then((result: any) => result[0])
-    const previousStats = await sequelize.query(this.statsQuery, {
-      replacements: {
-        playerIds: [pass.player?.id || 0],
-        excludedLevelIds: null,
-        excludedPassIds: [passId]
-      },
-      type: QueryTypes.SELECT,
-    }).then((result: any) => result[0]);
+    const currentStats = (await computePlayerScores({
+      playerIds: [pass.player?.id || 0],
+    }))[0];
+    const previousStats = (await computePlayerScores({
+      playerIds: [pass.player?.id || 0],
+      excludedPassIds: [passId],
+    }))[0];
 
 
 

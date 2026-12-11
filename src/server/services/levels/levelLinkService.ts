@@ -27,6 +27,7 @@ export type LinkedLevelDto = {
   isHidden: boolean;
   chartSubgroup: number | null;
   vfxSubgroup: number | null;
+  scoreSubgroup: number | null;
   difficulty: {
     id: number;
     name: string;
@@ -46,10 +47,13 @@ const emptyLinkedLevelsResult = (): LinkedLevelsResult => ({
   levels: [],
 });
 
-function serializeLinkedLevel(
-  level: Level,
-  subgroups: {chartSubgroup: number | null; vfxSubgroup: number | null},
-): LinkedLevelDto {
+export type LinkSubgroups = {
+  chartSubgroup: number | null;
+  vfxSubgroup: number | null;
+  scoreSubgroup: number | null;
+};
+
+function serializeLinkedLevel(level: Level, subgroups: LinkSubgroups): LinkedLevelDto {
   const diff = level.difficulty;
   return {
     id: level.id,
@@ -61,6 +65,7 @@ function serializeLinkedLevel(
     isHidden: Boolean(level.isHidden),
     chartSubgroup: subgroups.chartSubgroup,
     vfxSubgroup: subgroups.vfxSubgroup,
+    scoreSubgroup: subgroups.scoreSubgroup,
     difficulty: diff
       ? {
           id: diff.id,
@@ -83,11 +88,18 @@ async function withTransaction<T>(
   return sequelize.transaction(fn);
 }
 
+const emptySubgroups = (): LinkSubgroups => ({
+  chartSubgroup: null,
+  vfxSubgroup: null,
+  scoreSubgroup: null,
+});
+
 async function loadLinkedLevelDtos(
   members: Array<{
     levelId: number;
     chartSubgroup: number | null;
     vfxSubgroup: number | null;
+    scoreSubgroup: number | null;
   }>,
   options: {includeHidden: boolean; transaction?: Transaction},
 ): Promise<LinkedLevelDto[]> {
@@ -96,22 +108,15 @@ async function loadLinkedLevelDtos(
     return [];
   }
 
-  const sortedMembers = [...members].sort((a, b) => a.levelId - b.levelId);
-  const positionByLevelId = new Map(
-    sortedMembers.map((row, index) => [row.levelId, index + 1]),
-  );
-
   const subgroupByLevelId = new Map(
-    members.map((row) => {
-      const position = positionByLevelId.get(row.levelId) ?? 1;
-      return [
-        row.levelId,
-        {
-          chartSubgroup: row.chartSubgroup ?? position,
-          vfxSubgroup: row.vfxSubgroup ?? position,
-        },
-      ];
-    }),
+    members.map((row) => [
+      row.levelId,
+      {
+        chartSubgroup: row.chartSubgroup ?? null,
+        vfxSubgroup: row.vfxSubgroup ?? null,
+        scoreSubgroup: row.scoreSubgroup ?? null,
+      },
+    ]),
   );
 
   const levels = await Level.findAll({
@@ -136,17 +141,12 @@ async function loadLinkedLevelDtos(
       }
       return !level.isDeleted && !level.isHidden;
     })
-    .map((level) =>
-      serializeLinkedLevel(
-        level,
-        subgroupByLevelId.get(level.id) ?? {chartSubgroup: null, vfxSubgroup: null},
-      ),
-    );
+    .map((level) => serializeLinkedLevel(level, subgroupByLevelId.get(level.id) ?? emptySubgroups()));
 }
 
 function maxSubgroup(
-  members: Array<{chartSubgroup: number | null; vfxSubgroup: number | null}>,
-  field: 'chartSubgroup' | 'vfxSubgroup',
+  members: Array<LinkSubgroups>,
+  field: keyof LinkSubgroups,
 ): number {
   let max = 0;
   for (const row of members) {
@@ -156,35 +156,25 @@ function maxSubgroup(
   return max;
 }
 
-function parseSubgroupValue(
+export type SubgroupField = keyof LinkSubgroups;
+
+export function parseSubgroupValue(
   value: unknown,
   memberCount: number,
   field: string,
-): number {
+): number | null {
+  if (value == null) return null;
   if (typeof value !== 'number' || !Number.isInteger(value)) {
-    throw new LevelLinkError(`${field} must be an integer 1–${memberCount}`, 400);
+    throw new LevelLinkError(`${field} must be null or an integer 1–${memberCount}`, 400);
   }
   if (value < 1 || value > memberCount) {
-    throw new LevelLinkError(`${field} must be an integer 1–${memberCount}`, 400);
+    throw new LevelLinkError(`${field} must be null or an integer 1–${memberCount}`, 400);
   }
   return value;
 }
 
-async function assignListPositionDefaults(
-  members: LevelLinkMember[],
-  transaction: Transaction,
-): Promise<void> {
-  const sorted = [...members].sort((a, b) => a.levelId - b.levelId);
-  for (let index = 0; index < sorted.length; index++) {
-    const row = sorted[index];
-    const position = index + 1;
-    const chartSubgroup = row.chartSubgroup ?? position;
-    const vfxSubgroup = row.vfxSubgroup ?? position;
-    if (chartSubgroup === row.chartSubgroup && vfxSubgroup === row.vfxSubgroup) {
-      continue;
-    }
-    await row.update({chartSubgroup, vfxSubgroup}, {transaction});
-  }
+function offsetSubgroup(value: number | null, offset: number): number | null {
+  return value == null ? null : value + offset;
 }
 
 export async function getLinkedLevels(
@@ -198,7 +188,7 @@ export async function getLinkedLevels(
 
   const members = await LevelLinkMember.findAll({
     where: {groupId: member.groupId},
-    attributes: ['levelId', 'chartSubgroup', 'vfxSubgroup'],
+    attributes: ['levelId', 'chartSubgroup', 'vfxSubgroup', 'scoreSubgroup'],
   });
   const levels = await loadLinkedLevelDtos(members, {
     includeHidden: options.includeHidden,
@@ -248,11 +238,6 @@ export async function addLink(
         ],
         {transaction},
       );
-      const created = await LevelLinkMember.findAll({
-        where: {groupId: group.id},
-        transaction,
-      });
-      await assignListPositionDefaults(created, transaction);
       return {groupId: group.id, merged: false, affectedLevelIds: [...affectedLevelIds]};
     }
 
@@ -275,23 +260,19 @@ export async function addLink(
       const oldGroupId = otherMember.groupId;
       const chartOffset = maxSubgroup(anchorMembers, 'chartSubgroup');
       const vfxOffset = maxSubgroup(anchorMembers, 'vfxSubgroup');
+      const scoreOffset = maxSubgroup(anchorMembers, 'scoreSubgroup');
       for (const row of otherMembers) {
         await row.update(
           {
             groupId: anchorMember.groupId,
-            chartSubgroup:
-              row.chartSubgroup == null ? null : row.chartSubgroup + chartOffset,
-            vfxSubgroup: row.vfxSubgroup == null ? null : row.vfxSubgroup + vfxOffset,
+            chartSubgroup: offsetSubgroup(row.chartSubgroup, chartOffset),
+            vfxSubgroup: offsetSubgroup(row.vfxSubgroup, vfxOffset),
+            scoreSubgroup: offsetSubgroup(row.scoreSubgroup, scoreOffset),
           },
           {transaction},
         );
       }
       await LevelLinkGroup.destroy({where: {id: oldGroupId}, transaction});
-      const mergedMembers = await LevelLinkMember.findAll({
-        where: {groupId: anchorMember.groupId},
-        transaction,
-      });
-      await assignListPositionDefaults(mergedMembers, transaction);
       return {
         groupId: anchorMember.groupId,
         merged: true,
@@ -309,7 +290,6 @@ export async function addLink(
       where: {groupId: existing.groupId},
       transaction,
     });
-    await assignListPositionDefaults(allMembers, transaction);
     for (const row of allMembers) affectedLevelIds.add(row.levelId);
     return {
       groupId: existing.groupId,
@@ -378,12 +358,16 @@ export async function unlinkLevelForDelete(
 export async function updateMemberSubgroups(
   anchorLevelId: number,
   memberLevelId: number,
-  flags: {chartSubgroup?: number; vfxSubgroup?: number},
+  flags: Partial<LinkSubgroups>,
 ): Promise<{affectedLevelIds: number[]}> {
-  const wantsChart = Object.prototype.hasOwnProperty.call(flags, 'chartSubgroup');
-  const wantsVfx = Object.prototype.hasOwnProperty.call(flags, 'vfxSubgroup');
-  if (!wantsChart && !wantsVfx) {
-    throw new LevelLinkError('Request must include chartSubgroup and/or vfxSubgroup', 400);
+  const fields = (['chartSubgroup', 'vfxSubgroup', 'scoreSubgroup'] as const).filter(
+    (field) => Object.prototype.hasOwnProperty.call(flags, field),
+  );
+  if (fields.length === 0) {
+    throw new LevelLinkError(
+      'Request must include chartSubgroup, vfxSubgroup, and/or scoreSubgroup',
+      400,
+    );
   }
 
   const anchorMember = await LevelLinkMember.findOne({where: {levelId: anchorLevelId}});
@@ -400,12 +384,9 @@ export async function updateMemberSubgroups(
   }
 
   const memberCount = members.length;
-  const updates: {chartSubgroup?: number; vfxSubgroup?: number} = {};
-  if (wantsChart) {
-    updates.chartSubgroup = parseSubgroupValue(flags.chartSubgroup, memberCount, 'chartSubgroup');
-  }
-  if (wantsVfx) {
-    updates.vfxSubgroup = parseSubgroupValue(flags.vfxSubgroup, memberCount, 'vfxSubgroup');
+  const updates: Partial<LinkSubgroups> = {};
+  for (const field of fields) {
+    updates[field] = parseSubgroupValue(flags[field], memberCount, field);
   }
   await member.update(updates);
 

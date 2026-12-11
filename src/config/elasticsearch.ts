@@ -165,7 +165,6 @@ export const levelMapping = {
         }
       },
       songId: { type: 'integer' as const },
-      songPassDedupDisabled: { type: 'boolean' as const },
       artistId: { type: 'integer' as const },
       suffix: {
         type: 'text' as const,

@@ -20,11 +20,22 @@ import {
   removeMember,
   updateMemberSubgroups,
 } from '@/server/services/levels/levelLinkService.js';
+import {resyncScorePassDuplicates} from '@/server/services/passes/chartLinkDuplicateGuess.js';
 import LevelCredit from '@/models/levels/LevelCredit.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
 import {roleSyncService} from '@/server/services/accounts/RoleSyncService.js';
 
 const router = Router();
+
+function scheduleScorePassDuplicateResync(levelIds: number[]): void {
+  if (levelIds.length === 0) return;
+  void resyncScorePassDuplicates(levelIds).catch((error) => {
+    logger.error('Failed to resync score-subgroup pass duplicates after link change', {
+      levelIds,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
 
 const linkedLevelsResponseSchema = {
   type: 'object',
@@ -42,14 +53,42 @@ const linkedLevelsResponseSchema = {
           diffId: {type: 'integer'},
           isDeleted: {type: 'boolean'},
           isHidden: {type: 'boolean'},
-          chartSubgroup: {type: 'integer'},
-          vfxSubgroup: {type: 'integer'},
+          chartSubgroup: {type: 'integer', nullable: true},
+          vfxSubgroup: {type: 'integer', nullable: true},
+          scoreSubgroup: {type: 'integer', nullable: true},
           difficulty: {type: 'object'},
         },
       },
     },
   },
 };
+
+const SUBGROUP_INVALID = Symbol('invalid-subgroup');
+
+function parseOptionalSubgroup(value: unknown): number | null | typeof SUBGROUP_INVALID {
+  if (value == null) return null;
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  return SUBGROUP_INVALID;
+}
+
+function readSubgroupBody(
+  body: Record<string, unknown>,
+  flags: {
+    chartSubgroup?: number | null;
+    vfxSubgroup?: number | null;
+    scoreSubgroup?: number | null;
+  },
+): string | null {
+  for (const field of ['chartSubgroup', 'vfxSubgroup', 'scoreSubgroup'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const parsed = parseOptionalSubgroup(body[field]);
+    if (parsed === SUBGROUP_INVALID) {
+      return `${field} must be null or an integer`;
+    }
+    flags[field] = parsed;
+  }
+  return null;
+}
 
 function parsePositiveInt(value: unknown): number | null {
   if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
@@ -185,6 +224,7 @@ router.post(
       const {affectedLevelIds} = await addLink(levelId, otherLevelId);
       await invalidateLinkedLevelCaches(affectedLevelIds);
       await syncCreatorsForLinkedLevels(affectedLevelIds);
+      scheduleScorePassDuplicateResync(affectedLevelIds);
       const result = await getLinkedLevels(levelId, {includeHidden: true});
       return res.json(result);
     } catch (error) {
@@ -224,6 +264,7 @@ router.delete(
       const {affectedLevelIds} = await removeMember(levelId, memberLevelId);
       await invalidateLinkedLevelCaches(affectedLevelIds);
       await syncCreatorsForLinkedLevels(affectedLevelIds);
+      scheduleScorePassDuplicateResync(affectedLevelIds);
       const result = await getLinkedLevels(levelId, {includeHidden: true});
       return res.json(result);
     } catch (error) {
@@ -237,9 +278,9 @@ router.patch(
   Auth.superAdmin(),
   ApiDoc({
     operationId: 'patchLevelLinkMember',
-    summary: 'Update a linked level\'s Chart/VFX subgroups',
+    summary: 'Update a linked level\'s Chart/VFX/Ranked subgroups',
     description:
-      'Set chartSubgroup and/or vfxSubgroup (1…member count) on a member of this level\'s link group. Super admin only.',
+      'Set chartSubgroup, vfxSubgroup, and/or scoreSubgroup (null = none, or 1…member count) on a member of this level\'s link group. Super admin only.',
     tags: ['Levels'],
     security: ['bearerAuth'],
     params: {
@@ -247,12 +288,13 @@ router.patch(
       memberLevelId: {description: 'Level ID whose subgroups to update', schema: {type: 'string'}},
     },
     requestBody: {
-      description: 'chartSubgroup and/or vfxSubgroup integers',
+      description: 'chartSubgroup, vfxSubgroup, and/or scoreSubgroup (integer or null)',
       schema: {
         type: 'object',
         properties: {
-          chartSubgroup: {type: 'integer'},
-          vfxSubgroup: {type: 'integer'},
+          chartSubgroup: {type: 'integer', nullable: true},
+          vfxSubgroup: {type: 'integer', nullable: true},
+          scoreSubgroup: {type: 'integer', nullable: true},
         },
       },
     },
@@ -270,23 +312,22 @@ router.patch(
       }
 
       const body = req.body ?? {};
-      const flags: {chartSubgroup?: number; vfxSubgroup?: number} = {};
-      if (Object.prototype.hasOwnProperty.call(body, 'chartSubgroup')) {
-        if (typeof body.chartSubgroup !== 'number') {
-          return res.status(400).json({error: 'chartSubgroup must be an integer'});
-        }
-        flags.chartSubgroup = body.chartSubgroup;
-      }
-      if (Object.prototype.hasOwnProperty.call(body, 'vfxSubgroup')) {
-        if (typeof body.vfxSubgroup !== 'number') {
-          return res.status(400).json({error: 'vfxSubgroup must be an integer'});
-        }
-        flags.vfxSubgroup = body.vfxSubgroup;
+      const flags: {
+        chartSubgroup?: number | null;
+        vfxSubgroup?: number | null;
+        scoreSubgroup?: number | null;
+      } = {};
+      const subgroupError = readSubgroupBody(body, flags);
+      if (subgroupError) {
+        return res.status(400).json({error: subgroupError});
       }
 
       const {affectedLevelIds} = await updateMemberSubgroups(levelId, memberLevelId, flags);
       await invalidateLinkedLevelCaches(affectedLevelIds);
       await syncCreatorsForLinkedLevels(affectedLevelIds);
+      if (flags.scoreSubgroup !== undefined) {
+        scheduleScorePassDuplicateResync(affectedLevelIds);
+      }
       const result = await getLinkedLevels(levelId, {includeHidden: true});
       return res.json(result);
     } catch (error) {

@@ -21,6 +21,7 @@ class LevelLinkMember extends Model<
   declare levelId: ForeignKey<Level['id']>;
   declare chartSubgroup: number | null;
   declare vfxSubgroup: number | null;
+  declare scoreSubgroup: number | null;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
   declare group?: LevelLinkGroup;
@@ -60,6 +61,11 @@ LevelLinkMember.init(
       defaultValue: null,
     },
     vfxSubgroup: {
+      type: DataTypes.TINYINT.UNSIGNED,
+      allowNull: true,
+      defaultValue: null,
+    },
+    scoreSubgroup: {
       type: DataTypes.TINYINT.UNSIGNED,
       allowNull: true,
       defaultValue: null,
