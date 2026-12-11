@@ -10,7 +10,7 @@ export class ArtistVerificationSyncCronService {
 
   static startScheduledSync(): void {
     if (process.env.ARTIST_VERIFICATION_SYNC_DISABLED === '1') {
-      logger.info('Artist verification sync cron disabled (ARTIST_VERIFICATION_SYNC_DISABLED=1)');
+      logger.debug('Artist verification sync cron disabled (ARTIST_VERIFICATION_SYNC_DISABLED=1)');
       return;
     }
     if (ArtistVerificationSyncCronService.cron) return;
@@ -18,13 +18,13 @@ export class ArtistVerificationSyncCronService {
     ArtistVerificationSyncCronService.cron = new CronJob(CRON_SCHEDULE, async () => {
       try {
         const result = await runArtistVerificationSync();
-        logger.info('Artist verification scheduled sync finished', result);
+        logger.debug('Artist verification scheduled sync finished', result);
       } catch (error) {
         logger.error('Artist verification scheduled sync failed', error);
       }
     });
 
     ArtistVerificationSyncCronService.cron.start();
-    logger.info('Artist verification sync cron started');
+    logger.debug('Artist verification sync cron started');
   }
 }

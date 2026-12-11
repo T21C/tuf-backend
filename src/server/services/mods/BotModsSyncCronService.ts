@@ -10,7 +10,7 @@ export class BotModsSyncCronService {
 
   static startScheduledSync(): void {
     if (process.env.BOT_MODS_SYNC_DISABLED === '1') {
-      logger.info('Bot mods sync cron disabled (BOT_MODS_SYNC_DISABLED=1)');
+      logger.debug('Bot mods sync cron disabled (BOT_MODS_SYNC_DISABLED=1)');
       return;
     }
     if (BotModsSyncCronService.cron) return;
@@ -18,13 +18,13 @@ export class BotModsSyncCronService {
     BotModsSyncCronService.cron = new CronJob(CRON_SCHEDULE, async () => {
       try {
         const result = await runBotModsSync();
-        logger.info('Bot mods scheduled sync finished', result);
+        logger.debug('Bot mods scheduled sync finished', result);
       } catch (error) {
         logger.error('Bot mods scheduled sync failed', error);
       }
     });
 
     BotModsSyncCronService.cron.start();
-    logger.info('Bot mods sync cron started');
+    logger.debug('Bot mods sync cron started');
   }
 }

@@ -2,6 +2,7 @@ export type ChartLinkPassCandidate = {
   id: number | null;
   levelId: number;
   scoreV2: number | null;
+  accuracy?: number | null;
   isDuplicate: boolean;
   isDuplicateOverridden: boolean;
 };
@@ -23,10 +24,16 @@ function scoreOf(pass: ChartLinkPassCandidate): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+export type DuplicateGuessOptions = {
+  includeExistingDuplicates?: boolean;
+  /** Song-link only: do not mark pure perfects, so they still take a ranked slot. */
+  exemptPurePerfect?: boolean;
+};
+
 /** Lower-scoring clears on non-keeper levels in a shared chart subgroup. Never unmarks. */
 export function guessChartLinkDuplicatePasses(
   passes: ChartLinkPassCandidate[],
-  options?: {includeExistingDuplicates?: boolean},
+  options?: DuplicateGuessOptions,
 ): ChartLinkDuplicateGuess {
   if (passes.length === 0) {
     return {markNewPass: false, existingPassIds: []};
@@ -48,6 +55,7 @@ export function guessChartLinkDuplicatePasses(
   for (const pass of passes) {
     if (pass.isDuplicateOverridden) continue;
     if (!options?.includeExistingDuplicates && pass.isDuplicate) continue;
+    if (options?.exemptPurePerfect && pass.accuracy === 1) continue;
     if (keeperLevelIds.has(pass.levelId)) continue;
     if (!(scoreOf(pass) < best)) continue;
     if (pass.id == null) markNewPass = true;
@@ -90,7 +98,7 @@ export type ExistingPoolPassCandidate = ChartLinkPassCandidate & {
 
 function duplicatePassIdsByPlayer(
   passes: ExistingPoolPassCandidate[],
-  options?: {includeExistingDuplicates?: boolean},
+  options?: DuplicateGuessOptions,
 ): number[] {
   const byPlayer = new Map<number, ChartLinkPassCandidate[]>();
   for (const pass of passes) {
@@ -115,8 +123,12 @@ export function duplicatePassIdsForExistingPool(
 /** Recompute which existing pool clears should be duplicates, including already-marked ones. */
 export function desiredDuplicatePassIdsForExistingPool(
   passes: ExistingPoolPassCandidate[],
+  options?: Omit<DuplicateGuessOptions, 'includeExistingDuplicates'>,
 ): number[] {
-  return duplicatePassIdsByPlayer(passes, {includeExistingDuplicates: true});
+  return duplicatePassIdsByPlayer(passes, {
+    includeExistingDuplicates: true,
+    ...options,
+  });
 }
 
 export type DuplicateStateUpdate = {
@@ -124,21 +136,35 @@ export type DuplicateStateUpdate = {
   unmarkIds: number[];
 };
 
+function addDesiredIds(
+  desired: Set<number>,
+  poolGroups: number[][] | undefined,
+  poolPasses: ExistingPoolPassCandidate[],
+  options?: Omit<DuplicateGuessOptions, 'includeExistingDuplicates'>,
+): void {
+  if (!poolGroups) return;
+  for (const pool of poolGroups) {
+    if (pool.length < 2) continue;
+    const poolSet = new Set(pool);
+    const inPool = poolPasses.filter((pass) => poolSet.has(pass.levelId));
+    for (const id of desiredDuplicatePassIdsForExistingPool(inPool, options)) {
+      desired.add(id);
+    }
+  }
+}
+
 /** Desired duplicate flags for scoped passes. Overridden passes are left unchanged. */
 export function duplicateStateUpdates(params: {
-  poolGroups: number[][];
+  poolGroups?: number[][];
+  songPoolGroups?: number[][];
+  chartPoolGroups?: number[][];
   poolPasses: ExistingPoolPassCandidate[];
   scopedPasses: ExistingPoolPassCandidate[];
 }): DuplicateStateUpdate {
   const desired = new Set<number>();
-  for (const pool of params.poolGroups) {
-    if (pool.length < 2) continue;
-    const poolSet = new Set(pool);
-    const inPool = params.poolPasses.filter((pass) => poolSet.has(pass.levelId));
-    for (const id of desiredDuplicatePassIdsForExistingPool(inPool)) {
-      desired.add(id);
-    }
-  }
+  addDesiredIds(desired, params.poolGroups, params.poolPasses);
+  addDesiredIds(desired, params.chartPoolGroups, params.poolPasses);
+  addDesiredIds(desired, params.songPoolGroups, params.poolPasses, {exemptPurePerfect: true});
 
   const markIds: number[] = [];
   const unmarkIds: number[] = [];
