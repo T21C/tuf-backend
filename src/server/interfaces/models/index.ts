@@ -107,8 +107,6 @@ export interface ILevel extends IBaseModel {
   isExternallyAvailable: boolean;
   teamId?: number | null;
   songId?: number | null;
-  /** When true, this level is excluded from same-song pass dedupe. */
-  songPassDedupDisabled: boolean;
   suffix?: string | null;
   /** Chart BPM from CDN cache (denormalized). */
   bpm?: number | null;

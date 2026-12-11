@@ -19,7 +19,7 @@ const sequelize = getSequelizeForModelGroup('levels');
 type LevelAttributes = ILevel;
 type LevelCreationAttributes = Optional<
   LevelAttributes,
-  'id' | 'createdAt' | 'updatedAt' | 'description' | 'songPassDedupDisabled'
+  'id' | 'createdAt' | 'updatedAt' | 'description'
 >;
 
 class Level
@@ -30,7 +30,6 @@ class Level
   declare song: string;
   declare artist: string;
   declare songId: number | null;
-  declare songPassDedupDisabled: boolean;
   declare suffix: string | null;
   declare diffId: number;
   declare baseScore: number | null;
@@ -273,11 +272,6 @@ Level.init(
       },
       onDelete: 'SET NULL',
       onUpdate: 'CASCADE',
-    },
-    songPassDedupDisabled: {
-      type: DataTypes.BOOLEAN,
-      allowNull: false,
-      defaultValue: false,
     },
     suffix: {
       type: DataTypes.STRING(255),

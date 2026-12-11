@@ -530,9 +530,9 @@ class ElasticsearchService {
   }
 
   /**
-   * Reindex a specific set of players in bulk. Recomputes their stats
-   * (ranked from `player_pass_summary`, general score from all live passes
-   * including reclears), rebuilds documents, and writes them to the players index.
+   * Reindex a specific set of players in bulk. Recomputes their stats via
+   * PlayerScoreService (ranked drops reclears; general includes them),
+   * rebuilds documents, and writes them to the players index.
    */
   public async reindexPlayers(playerIds: number[]): Promise<void> {
     if (!playerIds || playerIds.length === 0) return;

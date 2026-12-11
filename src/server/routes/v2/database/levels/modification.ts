@@ -25,7 +25,6 @@ const getUserModel = (user: any): User => user as User;
 import Player from '@/models/players/Player.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
-import {resyncSongPassDuplicates} from '@/server/services/passes/chartLinkDuplicateGuess.js';
 import {updateWorldsFirstPPStatus} from '@/server/routes/v2/database/passes/index.js';
 import { applyLevelChartStatsFromCdn } from '@/misc/utils/data/levelChartStatsSync.js';
 import { applyMidspinPerfectsDifferenceToLevelPasses } from '@/misc/utils/pass/applyMidspinPerfectsDifference.js';
@@ -113,36 +112,6 @@ import { getPassIdsByLevelId } from '@/server/services/elasticsearch/projectors/
 import { invalidatePackLevelsCachesForLevelIds } from '@/server/services/packs/packDetailCacheService.js';
 
 export { checkLevelOwnership, type OwnershipCheckResult };
-
-function songIdsForPassDuplicateResync(
-  previous: {songId?: number | null},
-  updateData: {songId?: unknown; songPassDedupDisabled?: unknown},
-  nextSongId: number | null | undefined,
-): number[] {
-  const ids = new Set<number>();
-  const add = (value: unknown) => {
-    const n = Number(value);
-    if (Number.isInteger(n) && n > 0) ids.add(n);
-  };
-  if (updateData.songId !== undefined) {
-    add(previous.songId);
-    add(updateData.songId);
-  }
-  if (updateData.songPassDedupDisabled !== undefined) {
-    add(nextSongId ?? previous.songId);
-  }
-  return [...ids];
-}
-
-function scheduleSongPassDuplicateResync(songIds: number[]): void {
-  if (songIds.length === 0) return;
-  void resyncSongPassDuplicates(songIds).catch((error) => {
-    logger.error('Failed to resync same-song pass duplicates after level update', {
-      songIds,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
-}
 
 async function rebuildLegacySongWhenSuffixChanges(
   level: Level,
@@ -702,9 +671,6 @@ router.put(
       await elasticsearchService.indexLevel(updatedLevel || level);
     }
     await logLevelMetadataUpdateHook(oldLevel, updatedLevel || level, req.user as User);
-    scheduleSongPassDuplicateResync(
-      songIdsForPassDuplicateResync(oldLevel, updateData, updatedLevel?.songId ?? level.songId),
-    );
     return res.status(200).json({message: 'Level updated successfully', level: updatedLevel || level});
   } catch (error) {
     await safeTransactionRollback(transaction);
@@ -964,9 +930,6 @@ router.put(
       updateData.curationFlow = null;
     }
     updateData.isExternallyAvailable = req.body.isExternallyAvailable ?? level.isExternallyAvailable;
-    if (req.body.songPassDedupDisabled !== undefined) {
-      updateData.songPassDedupDisabled = Boolean(req.body.songPassDedupDisabled);
-    }
 
     await Level.update(updateData, {
       where: {id: levelId},
@@ -1166,9 +1129,6 @@ router.put(
         type: 'levelUpdate',
         data: await buildLevelUpdateSseData(levelId),
       });
-      scheduleSongPassDuplicateResync(
-        songIdsForPassDuplicateResync(level, updateData, updatedLevel.songId),
-      );
     }
 
     return;

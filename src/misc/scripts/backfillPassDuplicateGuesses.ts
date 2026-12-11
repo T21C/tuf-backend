@@ -1,11 +1,11 @@
 /**
- * Mark existing same-song and chart-link reclears as `isDuplicate` so ranked
+ * Mark existing score-subgroup reclears as `isDuplicate` so ranked
  * score keeps one slot per pool — the same rules as new clears.
+ * Also unmarks song-auto and leftover flags that are no longer in a pool.
  *
  * Usage (from server/):
  *   npx tsx src/misc/scripts/backfillPassDuplicateGuesses.ts
  *   npx tsx src/misc/scripts/backfillPassDuplicateGuesses.ts --apply
- *   npx tsx src/misc/scripts/backfillPassDuplicateGuesses.ts --song-id 123 --apply
  *   npx tsx src/misc/scripts/backfillPassDuplicateGuesses.ts --player-id 42 --apply
  *   npx tsx src/misc/scripts/backfillPassDuplicateGuesses.ts --apply --skip-reindex
  */
@@ -28,12 +28,11 @@ initializeAssociations();
 interface CliOptions {
   apply: boolean;
   skipReindex: boolean;
-  songId?: number;
   playerId?: number;
 }
 
 function parsePositiveInt(raw: string | undefined, flag: string): number | undefined {
-  if (raw == null) return undefined;
+  if (raw === undefined) return undefined;
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
     throw new Error(`Invalid ${flag} "${raw}"`);
@@ -46,7 +45,6 @@ function parseCli(): CliOptions {
     options: {
       apply: {type: 'boolean', default: false},
       'skip-reindex': {type: 'boolean', default: false},
-      'song-id': {type: 'string'},
       'player-id': {type: 'string'},
     },
     allowPositionals: false,
@@ -55,7 +53,6 @@ function parseCli(): CliOptions {
   return {
     apply: values.apply ?? false,
     skipReindex: values['skip-reindex'] ?? false,
-    songId: parsePositiveInt(values['song-id'], '--song-id'),
     playerId: parsePositiveInt(values['player-id'], '--player-id'),
   };
 }
@@ -65,19 +62,16 @@ async function main(): Promise<void> {
   logger.info('backfillPassDuplicateGuesses start', {
     apply: opts.apply,
     skipReindex: opts.skipReindex,
-    songId: opts.songId ?? null,
     playerId: opts.playerId ?? null,
   });
 
   const result = await syncExistingPassDuplicateGuesses({
-    songId: opts.songId,
     playerId: opts.playerId,
     dryRun: !opts.apply,
   });
 
   logger.info('Duplicate guess sync computed', {
-    songPools: result.songPools,
-    chartPools: result.chartPools,
+    scorePools: result.scorePools,
     wouldMarkPasses: result.markedPassIds.length,
     wouldUnmarkPasses: result.unmarkedPassIds.length,
     players: result.playerIds.length,

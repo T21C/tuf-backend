@@ -6,10 +6,8 @@ import {
   duplicateStateUpdates,
   guessChartLinkDuplicatePasses,
   mergeDuplicateGuesses,
-  songPassDedupPoolLevelIds,
   type ChartLinkPassCandidate,
   type ExistingPoolPassCandidate,
-  type SongPassDedupLevel,
 } from './chartLinkDuplicateGuess.js';
 
 function pass(
@@ -81,130 +79,29 @@ describe('guessChartLinkDuplicatePasses', () => {
     assert.deepEqual(guess, {markNewPass: false, existingPassIds: []});
   });
 
-  it('still marks a lower pure perfect when exemption is off (chart-link)', () => {
+  it('marks a lower pure perfect in a score subgroup', () => {
     const guess = guessChartLinkDuplicatePasses([
       pass({id: null, levelId: 100, scoreV2: 7000}),
       pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1}),
     ]);
     assert.deepEqual(guess, {markNewPass: false, existingPassIds: [1]});
   });
-
-  it('does not mark a lower pure perfect when song-link exemption is on', () => {
-    const guess = guessChartLinkDuplicatePasses(
-      [
-        pass({id: null, levelId: 100, scoreV2: 7000}),
-        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1}),
-        pass({id: 2, levelId: 300, scoreV2: 900, accuracy: 0.99}),
-      ],
-      {exemptPurePerfect: true},
-    );
-    assert.deepEqual(guess, {markNewPass: false, existingPassIds: [2]});
-  });
-
-  it('does not mark a new pure perfect as a song-link duplicate', () => {
-    const guess = guessChartLinkDuplicatePasses(
-      [
-        pass({id: null, levelId: 100, scoreV2: 1100, accuracy: 1}),
-        pass({id: 1, levelId: 200, scoreV2: 7000, accuracy: 0.99}),
-      ],
-      {exemptPurePerfect: true},
-    );
-    assert.deepEqual(guess, {markNewPass: false, existingPassIds: []});
-  });
-
-  it('treats floating accuracy at 1 as a pure perfect and missing accuracy as not', () => {
-    const almost = guessChartLinkDuplicatePasses(
-      [
-        pass({id: null, levelId: 100, scoreV2: 7000}),
-        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1}),
-      ],
-      {exemptPurePerfect: true},
-    );
-    const missing = guessChartLinkDuplicatePasses(
-      [
-        pass({id: null, levelId: 100, scoreV2: 7000}),
-        pass({id: 2, levelId: 200, scoreV2: 1100}),
-      ],
-      {exemptPurePerfect: true},
-    );
-    assert.deepEqual(almost, {markNewPass: false, existingPassIds: []});
-    assert.deepEqual(missing, {markNewPass: false, existingPassIds: [2]});
-  });
-});
-
-function level(
-  partial: Partial<SongPassDedupLevel> & Pick<SongPassDedupLevel, 'id'>,
-): SongPassDedupLevel {
-  return {
-    songId: 1,
-    songPassDedupDisabled: false,
-    isDeleted: false,
-    ...partial,
-  };
-}
-
-describe('songPassDedupPoolLevelIds', () => {
-  it('keeps undeleted opted-in levels that share the subject song', () => {
-    const subject = level({id: 10, songId: 7});
-    assert.deepEqual(
-      songPassDedupPoolLevelIds(subject, [
-        subject,
-        level({id: 11, songId: 7}),
-        level({id: 12, songId: 7, isDeleted: true}),
-        level({id: 13, songId: 7, songPassDedupDisabled: true}),
-        level({id: 14, songId: 8}),
-        level({id: 15, songId: null}),
-      ]),
-      [10, 11],
-    );
-  });
-
-  it('returns no pool when the subject has no songId', () => {
-    const subject = level({id: 10, songId: null});
-    assert.deepEqual(
-      songPassDedupPoolLevelIds(subject, [subject, level({id: 11, songId: 7})]),
-      [],
-    );
-  });
-
-  it('returns no pool when the subject is opted out or deleted', () => {
-    const optedOut = level({id: 10, songPassDedupDisabled: true});
-    const deleted = level({id: 20, isDeleted: true});
-    const sibling = level({id: 11});
-    assert.deepEqual(songPassDedupPoolLevelIds(optedOut, [optedOut, sibling]), []);
-    assert.deepEqual(songPassDedupPoolLevelIds(deleted, [deleted, sibling]), []);
-  });
 });
 
 describe('mergeDuplicateGuesses', () => {
-  it('unions markNewPass and unique existing ids from chart and song pools', () => {
-    const chart = guessChartLinkDuplicatePasses([
+  it('unions markNewPass and unique existing ids', () => {
+    const first = guessChartLinkDuplicatePasses([
       pass({id: null, levelId: 100, scoreV2: 7000}),
       pass({id: 1, levelId: 200, scoreV2: 1100}),
     ]);
-    const song = guessChartLinkDuplicatePasses([
+    const second = guessChartLinkDuplicatePasses([
       pass({id: null, levelId: 100, scoreV2: 7000}),
       pass({id: 1, levelId: 200, scoreV2: 1100}),
       pass({id: 2, levelId: 300, scoreV2: 5000}),
     ]);
-    assert.deepEqual(mergeDuplicateGuesses(chart, song), {
+    assert.deepEqual(mergeDuplicateGuesses(first, second), {
       markNewPass: false,
       existingPassIds: [1, 2],
-    });
-  });
-
-  it('marks the new pass when either pool would', () => {
-    const chart = guessChartLinkDuplicatePasses([
-      pass({id: null, levelId: 100, scoreV2: 1100}),
-      pass({id: 1, levelId: 200, scoreV2: 7000}),
-    ]);
-    const song = guessChartLinkDuplicatePasses([
-      pass({id: null, levelId: 100, scoreV2: 7000}),
-      pass({id: 2, levelId: 300, scoreV2: 1100}),
-    ]);
-    assert.deepEqual(mergeDuplicateGuesses(chart, song), {
-      markNewPass: true,
-      existingPassIds: [2],
     });
   });
 
@@ -231,7 +128,7 @@ function existingPass(
 }
 
 describe('duplicatePassIdsForExistingPool', () => {
-  it('marks each player independently in a shared song pool', () => {
+  it('marks each player independently in a shared score pool', () => {
     const ids = duplicatePassIdsForExistingPool([
       existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000}),
       existingPass({id: 2, playerId: 10, levelId: 200, scoreV2: 1100}),
@@ -273,30 +170,10 @@ describe('desiredDuplicatePassIdsForExistingPool', () => {
       [2],
     );
   });
-
-  it('drops already-marked pure perfects when song-link exemption is on', () => {
-    assert.deepEqual(
-      desiredDuplicatePassIdsForExistingPool(
-        [
-          existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000}),
-          existingPass({
-            id: 2,
-            playerId: 10,
-            levelId: 200,
-            scoreV2: 1100,
-            accuracy: 1,
-            isDuplicate: true,
-          }),
-        ],
-        {exemptPurePerfect: true},
-      ),
-      [],
-    );
-  });
 });
 
 describe('duplicateStateUpdates', () => {
-  it('unmarks an opted-out level that is no longer in the song pool', () => {
+  it('unmarks a pass that is no longer in any score pool', () => {
     const update = duplicateStateUpdates({
       poolGroups: [[100, 300]],
       poolPasses: [
@@ -312,7 +189,7 @@ describe('duplicateStateUpdates', () => {
     assert.deepEqual(update, {markIds: [], unmarkIds: [2]});
   });
 
-  it('keeps a chart-link duplicate marked after song opt-out', () => {
+  it('leaves a score-pool duplicate marked', () => {
     const update = duplicateStateUpdates({
       poolGroups: [[200, 400]],
       poolPasses: [
@@ -344,64 +221,17 @@ describe('duplicateStateUpdates', () => {
     assert.deepEqual(update, {markIds: [], unmarkIds: []});
   });
 
-  it('unmarks a song-linked pure perfect while still marking a non-PP sibling', () => {
+  it('does not treat None (empty / singleton) groups as a pool', () => {
     const update = duplicateStateUpdates({
-      songPoolGroups: [[100, 200, 300]],
+      poolGroups: [[100], []],
       poolPasses: [
-        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000, accuracy: 0.99}),
-        existingPass({
-          id: 2,
-          playerId: 10,
-          levelId: 200,
-          scoreV2: 1100,
-          accuracy: 1,
-          isDuplicate: true,
-        }),
-        existingPass({id: 3, playerId: 10, levelId: 300, scoreV2: 900, accuracy: 0.98}),
+        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000}),
+        existingPass({id: 2, playerId: 10, levelId: 200, scoreV2: 1100, isDuplicate: true}),
       ],
       scopedPasses: [
-        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000, accuracy: 0.99}),
-        existingPass({
-          id: 2,
-          playerId: 10,
-          levelId: 200,
-          scoreV2: 1100,
-          accuracy: 1,
-          isDuplicate: true,
-        }),
-        existingPass({id: 3, playerId: 10, levelId: 300, scoreV2: 900, accuracy: 0.98}),
+        existingPass({id: 2, playerId: 10, levelId: 200, scoreV2: 1100, isDuplicate: true}),
       ],
     });
-    assert.deepEqual(update, {markIds: [3], unmarkIds: [2]});
-  });
-
-  it('keeps a chart-linked pure perfect marked even when the song pool would exempt it', () => {
-    const update = duplicateStateUpdates({
-      songPoolGroups: [[100, 200]],
-      chartPoolGroups: [[200, 400]],
-      poolPasses: [
-        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000, accuracy: 0.99}),
-        existingPass({
-          id: 2,
-          playerId: 10,
-          levelId: 200,
-          scoreV2: 1100,
-          accuracy: 1,
-          isDuplicate: true,
-        }),
-        existingPass({id: 4, playerId: 10, levelId: 400, scoreV2: 9000, accuracy: 0.99}),
-      ],
-      scopedPasses: [
-        existingPass({
-          id: 2,
-          playerId: 10,
-          levelId: 200,
-          scoreV2: 1100,
-          accuracy: 1,
-          isDuplicate: true,
-        }),
-      ],
-    });
-    assert.deepEqual(update, {markIds: [], unmarkIds: []});
+    assert.deepEqual(update, {markIds: [], unmarkIds: [2]});
   });
 });
