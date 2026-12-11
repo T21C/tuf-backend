@@ -1,10 +1,14 @@
 import sequelize from '@/config/db.js';
 import { sqlDlLinkIsDomesticCdn, cdnSqlPrefixReplacements } from '@/misc/utils/Utility.js';
 import { QueryTypes } from 'sequelize';
+import {
+  GENERAL_SCORE_PASS_WHERE,
+} from '@/server/services/elasticsearch/misc/playerStatsSql.js';
 
 /**
  * Recomputes the same aggregates as {@link playerStatsQuery} using only passes with
- * `vidUploadTime <= :cutoff`, mirroring `player_pass_summary` shape via PassesSnapshot.
+ * `vidUploadTime <= :cutoff`. Ranked metrics mirror `player_pass_summary` (no reclears).
+ * General score sums every live visible pass, including reclears.
  *
  * `isBanned` is taken from the **current** `players` row (v1 limitation — not time-traveled).
  *
@@ -12,7 +16,7 @@ import { QueryTypes } from 'sequelize';
  * (competition ranking: ties share rank; next rank skips).
  */
 export const historicalPlayerStatsAtCutoffSql = `
-  WITH PassesSnapshot AS (
+  WITH EligiblePasses AS (
     SELECT
       p.id,
       p.playerId,
@@ -21,6 +25,7 @@ export const historicalPlayerStatsAtCutoffSql = `
       p.accuracy,
       p.isWorldsFirst,
       p.is12K,
+      p.isDuplicate,
       l.diffId,
       COALESCE(NULLIF(l.baseScore, 0), d.baseScore, 0) AS baseScore,
       d.sortOrder,
@@ -34,11 +39,11 @@ export const historicalPlayerStatsAtCutoffSql = `
     FROM passes p
     INNER JOIN levels l ON p.levelId = l.id
     INNER JOIN difficulties d ON l.diffId = d.id
-    WHERE p.isDeleted = false
-      AND l.isDeleted = false
-      AND p.isHidden = false
-      AND p.isDuplicate = false
+    WHERE ${GENERAL_SCORE_PASS_WHERE}
       AND p.vidUploadTime <= :cutoff
+  ),
+  PassesSnapshot AS (
+    SELECT * FROM EligiblePasses WHERE IFNULL(isDuplicate, 0) = 0
   ),
   PassesData AS (
     SELECT
@@ -58,7 +63,7 @@ export const historicalPlayerStatsAtCutoffSql = `
       p.levelId,
       p.availability_status,
       SUM(p.scoreV2) AS levelScore
-    FROM PassesSnapshot p
+    FROM EligiblePasses p
     GROUP BY p.playerId, p.levelId
   ),
   RankedScores AS (
@@ -194,7 +199,11 @@ export const historicalPlayerStatsAtCutoffSql = `
       COALESCE(rs.rankedScore, 0) AS rankedScore,
       COALESCE(gs.generalScore, 0) AS generalScore,
       COALESCE(tpc.totalPasses, 0) AS totalPasses
-    FROM (SELECT DISTINCT playerId FROM PassesData) p
+    FROM (
+      SELECT playerId FROM PassesData
+      UNION
+      SELECT playerId FROM GeneralPassesData
+    ) p
     LEFT JOIN RankedScoreCalc rs ON rs.playerId = p.playerId
     LEFT JOIN GeneralScoreCalc gs ON gs.playerId = p.playerId
     LEFT JOIN PPScoreCalc ps ON ps.playerId = p.playerId
@@ -215,7 +224,7 @@ export const historicalPlayerStatsAtCutoffSql = `
       s.totalPasses
     FROM StatsRows s
     INNER JOIN players pl ON pl.id = s.id AND pl.isBanned = false
-    WHERE s.totalPasses > 0
+    WHERE s.totalPasses > 0 OR s.generalScore > 0
   )
   SELECT
     e.id AS playerId,
