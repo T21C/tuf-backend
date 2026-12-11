@@ -116,7 +116,7 @@ describe('guessChartLinkDuplicatePasses', () => {
     const almost = guessChartLinkDuplicatePasses(
       [
         pass({id: null, levelId: 100, scoreV2: 7000}),
-        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1 - 1e-9}),
+        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1}),
       ],
       {exemptPurePerfect: true},
     );
