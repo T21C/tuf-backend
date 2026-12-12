@@ -86,6 +86,37 @@ describe('guessChartLinkDuplicatePasses', () => {
     ]);
     assert.deepEqual(guess, {markNewPass: false, existingPassIds: [1]});
   });
+
+  it('does not mark a lower pure perfect when exemptPurePerfect is set', () => {
+    const existing = guessChartLinkDuplicatePasses(
+      [
+        pass({id: null, levelId: 100, scoreV2: 7000}),
+        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 1}),
+      ],
+      {exemptPurePerfect: true},
+    );
+    assert.deepEqual(existing, {markNewPass: false, existingPassIds: []});
+
+    const incoming = guessChartLinkDuplicatePasses(
+      [
+        pass({id: null, levelId: 100, scoreV2: 1100, accuracy: 1}),
+        pass({id: 1, levelId: 200, scoreV2: 7000}),
+      ],
+      {exemptPurePerfect: true},
+    );
+    assert.deepEqual(incoming, {markNewPass: false, existingPassIds: []});
+  });
+
+  it('still marks a lower non-PP when exemptPurePerfect is set', () => {
+    const guess = guessChartLinkDuplicatePasses(
+      [
+        pass({id: null, levelId: 100, scoreV2: 7000}),
+        pass({id: 1, levelId: 200, scoreV2: 1100, accuracy: 0.99}),
+      ],
+      {exemptPurePerfect: true},
+    );
+    assert.deepEqual(guess, {markNewPass: false, existingPassIds: [1]});
+  });
 });
 
 describe('mergeDuplicateGuesses', () => {
@@ -233,5 +264,54 @@ describe('duplicateStateUpdates', () => {
       ],
     });
     assert.deepEqual(update, {markIds: [], unmarkIds: [2]});
+  });
+
+  it('marks song-pool reclears but skips and unmarks pure perfects', () => {
+    const update = duplicateStateUpdates({
+      poolGroups: [],
+      songPoolGroups: [[100, 200, 300]],
+      poolPasses: [
+        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000}),
+        existingPass({id: 2, playerId: 10, levelId: 200, scoreV2: 1100}),
+        existingPass({
+          id: 3,
+          playerId: 10,
+          levelId: 300,
+          scoreV2: 500,
+          accuracy: 1,
+          isDuplicate: true,
+        }),
+      ],
+      scopedPasses: [
+        existingPass({id: 2, playerId: 10, levelId: 200, scoreV2: 1100}),
+        existingPass({
+          id: 3,
+          playerId: 10,
+          levelId: 300,
+          scoreV2: 500,
+          accuracy: 1,
+          isDuplicate: true,
+        }),
+      ],
+    });
+    assert.deepEqual(update, {markIds: [2], unmarkIds: [3]});
+  });
+
+  it('keeps marking a lower pure perfect in an explicit score pool', () => {
+    const update = duplicateStateUpdates({
+      poolGroups: [[100, 200]],
+      songPoolGroups: [[300, 400]],
+      poolPasses: [
+        existingPass({id: 1, playerId: 10, levelId: 100, scoreV2: 7000}),
+        existingPass({id: 2, playerId: 10, levelId: 200, scoreV2: 1100, accuracy: 1}),
+        existingPass({id: 3, playerId: 10, levelId: 300, scoreV2: 8000}),
+        existingPass({id: 4, playerId: 10, levelId: 400, scoreV2: 500, accuracy: 1}),
+      ],
+      scopedPasses: [
+        existingPass({id: 2, playerId: 10, levelId: 200, scoreV2: 1100, accuracy: 1}),
+        existingPass({id: 4, playerId: 10, levelId: 400, scoreV2: 500, accuracy: 1}),
+      ],
+    });
+    assert.deepEqual(update, {markIds: [2], unmarkIds: []});
   });
 });

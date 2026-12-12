@@ -109,6 +109,7 @@ import {
   LevelPayloadSwapError,
 } from '@/server/domain/levels/levelPayloadSwap.js';
 import { getPassIdsByLevelId } from '@/server/services/elasticsearch/projectors/cdcFanout.js';
+import {resyncSongPassDuplicates} from '@/server/services/passes/chartLinkDuplicateGuess.js';
 import { invalidatePackLevelsCachesForLevelIds } from '@/server/services/packs/packDetailCacheService.js';
 
 export { checkLevelOwnership, type OwnershipCheckResult };
@@ -125,6 +126,22 @@ async function rebuildLegacySongWhenSuffixChanges(
   });
   if (!song) return undefined;
   return getSongDisplayName({ songObject: song, suffix: suffix ?? null });
+}
+
+function scheduleSongPassDuplicateResync(
+  songIds: Array<number | null | undefined>,
+  extraLevelIds: Iterable<number> = [],
+): void {
+  const ids = [...new Set(songIds.filter((id): id is number => id != null && Number.isInteger(id) && id > 0))];
+  const extra = [...extraLevelIds];
+  if (ids.length === 0 && extra.length === 0) return;
+  void resyncSongPassDuplicates(ids, extra).catch((error) => {
+    logger.error('Failed to resync song-default pass duplicates after song change', {
+      songIds: ids,
+      extraLevelIds: extra,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 const CHART_STATS_FIELDS = ['bpm', 'tilecount', 'levelLengthInMs', 'autoTileCount', 'midspinCount'] as const;
@@ -662,6 +679,9 @@ router.put(
     });
 
     await transaction.commit();
+    if (updateData.songId !== undefined && updateData.songId !== oldLevel.songId) {
+      scheduleSongPassDuplicateResync([oldLevel.songId, updateData.songId], [levelId]);
+    }
     const dlLinkChanged =
       req.body.dlLink !== undefined &&
       (oldLevel as { dlLink?: string }).dlLink !== (updatedLevel?.dlLink ?? level.dlLink);
@@ -1075,6 +1095,10 @@ router.put(
     }
 
     await transaction.commit();
+
+    if (updateData.songId !== undefined && updateData.songId !== level.songId) {
+      scheduleSongPassDuplicateResync([level.songId, updateData.songId], [levelId]);
+    }
 
     if (settledRatingId) {
       await invalidateRatingAccuracyCache();
