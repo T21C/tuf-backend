@@ -1,6 +1,8 @@
 import {Op, type Transaction} from 'sequelize';
 import Pass from '@/models/passes/Pass.js';
+import Level from '@/models/levels/Level.js';
 import LevelLinkMember from '@/models/levels/LevelLinkMember.js';
+import Song from '@/models/songs/Song.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import {
@@ -8,6 +10,7 @@ import {
   guessChartLinkDuplicatePasses,
   type ChartLinkDuplicateGuess,
   type ChartLinkPassCandidate,
+  type DuplicateGuessOptions,
   type ExistingPoolPassCandidate,
 } from '@/misc/utils/pass/chartLinkDuplicateGuess.js';
 
@@ -38,6 +41,46 @@ async function loadScoreSubgroupLevelIds(
   return members.map((row) => row.levelId);
 }
 
+async function loadSongDefaultPoolLevelIds(
+  levelId: number,
+  transaction: Transaction,
+): Promise<number[]> {
+  const level = await Level.findByPk(levelId, {
+    attributes: ['id', 'songId'],
+    transaction,
+  });
+  if (level?.songId == null) return [];
+
+  const song = await Song.findByPk(level.songId, {
+    attributes: ['dedupeClears'],
+    transaction,
+  });
+  if (!song?.dedupeClears) return [];
+
+  const siblings = await Level.findAll({
+    where: {
+      songId: level.songId,
+      isDeleted: false,
+      isHidden: false,
+    },
+    attributes: ['id'],
+    transaction,
+  });
+  const ids = uniquePositiveIds([levelId, ...siblings.map((row) => row.id)]);
+  if (ids.length < 2) return [];
+
+  const members = await LevelLinkMember.findAll({
+    where: {levelId: {[Op.in]: ids}},
+    attributes: ['levelId', 'scoreSubgroup'],
+    transaction,
+  });
+  const explicit = new Set(
+    members.filter((row) => row.scoreSubgroup !== null).map((row) => row.levelId),
+  );
+  if (explicit.has(levelId)) return [];
+  return ids.filter((id) => !explicit.has(id));
+}
+
 async function guessForLevelPool(
   poolLevelIds: number[],
   params: {
@@ -47,6 +90,7 @@ async function guessForLevelPool(
     accuracy: number;
     transaction: Transaction;
   },
+  options?: DuplicateGuessOptions,
 ): Promise<ChartLinkDuplicateGuess> {
   if (poolLevelIds.length < 2) {
     return {markNewPass: false, existingPassIds: []};
@@ -79,19 +123,22 @@ async function guessForLevelPool(
     isDuplicateOverridden: false,
   };
 
-  return guessChartLinkDuplicatePasses([
-    ...(poolLevelIds.includes(params.levelId) ? [newPass] : []),
-    ...existing
-      .filter((row) => !row.isDeleted && !row.isHidden)
-      .map((row) => ({
-        id: row.id,
-        levelId: row.levelId,
-        scoreV2: row.scoreV2,
-        accuracy: row.accuracy,
-        isDuplicate: Boolean(row.isDuplicate),
-        isDuplicateOverridden: Boolean(row.isDuplicateOverridden),
-      })),
-  ]);
+  return guessChartLinkDuplicatePasses(
+    [
+      ...(poolLevelIds.includes(params.levelId) ? [newPass] : []),
+      ...existing
+        .filter((row) => !row.isDeleted && !row.isHidden)
+        .map((row) => ({
+          id: row.id,
+          levelId: row.levelId,
+          scoreV2: row.scoreV2,
+          accuracy: row.accuracy,
+          isDuplicate: Boolean(row.isDuplicate),
+          isDuplicateOverridden: Boolean(row.isDuplicateOverridden),
+        })),
+    ],
+    options,
+  );
 }
 
 export async function applyChartLinkDuplicateGuess(params: {
@@ -101,8 +148,15 @@ export async function applyChartLinkDuplicateGuess(params: {
   accuracy: number;
   transaction: Transaction;
 }): Promise<ChartLinkDuplicateApplyResult> {
-  const poolLevelIds = await loadScoreSubgroupLevelIds(params.levelId, params.transaction);
-  const guess = await guessForLevelPool(poolLevelIds, params);
+  const scorePool = await loadScoreSubgroupLevelIds(params.levelId, params.transaction);
+  const guess =
+    scorePool.length > 0
+      ? await guessForLevelPool(scorePool, params)
+      : await guessForLevelPool(
+          await loadSongDefaultPoolLevelIds(params.levelId, params.transaction),
+          params,
+          {exemptPurePerfect: true},
+        );
 
   if (guess.existingPassIds.length > 0) {
     await Pass.update(
@@ -124,10 +178,11 @@ export type SyncExistingPassDuplicatesResult = {
   unmarkedPassIds: number[];
   playerIds: number[];
   scorePools: number;
+  songPools: number;
 };
 
-function uniquePositiveIds(ids: Iterable<number>): number[] {
-  return [...new Set([...ids].filter((id) => Number.isInteger(id) && id > 0))];
+function uniquePositiveIds(ids: Iterable<number | null | undefined>): number[] {
+  return [...new Set([...ids].filter((id): id is number => id != null && Number.isInteger(id) && id > 0))];
 }
 
 function scorePoolsFromMembers(
@@ -177,6 +232,68 @@ async function loadScoreDedupPoolsIntersecting(levelIds: number[]): Promise<numb
   return scorePoolsFromMembers(members);
 }
 
+function songPoolsFromLevels(
+  levels: Array<{id: number; songId: number | null}>,
+  members: Array<{levelId: number; scoreSubgroup: number | null}>,
+): number[][] {
+  const explicit = new Set(
+    members.filter((row) => row.scoreSubgroup !== null).map((row) => row.levelId),
+  );
+  const bySong = new Map<number, number[]>();
+  for (const level of levels) {
+    if (level.songId == null || explicit.has(level.id)) continue;
+    const list = bySong.get(level.songId) ?? [];
+    list.push(level.id);
+    bySong.set(level.songId, list);
+  }
+  return [...bySong.values()].filter((ids) => ids.length >= 2);
+}
+
+async function loadSongDedupPoolsForSongIds(songIds: Iterable<number | null | undefined>): Promise<number[][]> {
+  const ids = uniquePositiveIds(songIds);
+  if (ids.length === 0) return [];
+  const songs = await Song.findAll({
+    where: {id: {[Op.in]: ids}, dedupeClears: true},
+    attributes: ['id'],
+  });
+  const flagged = uniquePositiveIds(songs.map((row) => row.id));
+  if (flagged.length === 0) return [];
+
+  const levels = await Level.findAll({
+    where: {
+      songId: {[Op.in]: flagged},
+      isDeleted: false,
+      isHidden: false,
+    },
+    attributes: ['id', 'songId'],
+  });
+  const levelIds = uniquePositiveIds(levels.map((row) => row.id));
+  if (levelIds.length === 0) return [];
+
+  const members = await LevelLinkMember.findAll({
+    where: {levelId: {[Op.in]: levelIds}},
+    attributes: ['levelId', 'scoreSubgroup'],
+  });
+  return songPoolsFromLevels(levels, members);
+}
+
+async function loadSongDedupPools(): Promise<number[][]> {
+  const songs = await Song.findAll({
+    where: {dedupeClears: true},
+    attributes: ['id'],
+  });
+  return loadSongDedupPoolsForSongIds(songs.map((row) => row.id));
+}
+
+async function loadSongDedupPoolsIntersecting(levelIds: number[]): Promise<number[][]> {
+  if (levelIds.length === 0) return [];
+  const levels = await Level.findAll({
+    where: {id: {[Op.in]: levelIds}},
+    attributes: ['songId'],
+  });
+  return loadSongDedupPoolsForSongIds(levels.map((row) => row.songId));
+}
+
 function toExistingPoolPass(row: Pass): ExistingPoolPassCandidate {
   return {
     id: row.id,
@@ -218,19 +335,26 @@ async function levelIdsWithDuplicateFlags(playerId?: number): Promise<number[]> 
   return uniquePositiveIds(rows.map((row) => row.levelId));
 }
 
-/** Recompute isDuplicate from score-subgroup pools. Song auto-dedupe is not applied. */
+/** Recompute isDuplicate from explicit Ranked pools, then song-default pools when the song flag is on. */
 export async function syncExistingPassDuplicateGuesses(options: {
   levelIds?: number[];
   playerId?: number;
   dryRun?: boolean;
 } = {}): Promise<SyncExistingPassDuplicatesResult> {
   const requestedLevelIds = uniquePositiveIds(options.levelIds ?? []);
-  const scorePools =
+  const [scorePools, songPools] =
     requestedLevelIds.length > 0
-      ? await loadScoreDedupPoolsIntersecting(requestedLevelIds)
-      : await loadScoreDedupPools();
+      ? await Promise.all([
+          loadScoreDedupPoolsIntersecting(requestedLevelIds),
+          loadSongDedupPoolsIntersecting(requestedLevelIds),
+        ])
+      : await Promise.all([loadScoreDedupPools(), loadSongDedupPools()]);
 
-  let scopedLevelIds = uniquePositiveIds([...scorePools.flat(), ...requestedLevelIds]);
+  let scopedLevelIds = uniquePositiveIds([
+    ...scorePools.flat(),
+    ...songPools.flat(),
+    ...requestedLevelIds,
+  ]);
   if (requestedLevelIds.length === 0) {
     scopedLevelIds = uniquePositiveIds([
       ...scopedLevelIds,
@@ -243,6 +367,7 @@ export async function syncExistingPassDuplicateGuesses(options: {
     unmarkedPassIds: [],
     playerIds: [],
     scorePools: scorePools.length,
+    songPools: songPools.length,
   };
   if (scopedLevelIds.length === 0) return empty;
 
@@ -271,6 +396,7 @@ export async function syncExistingPassDuplicateGuesses(options: {
   const scopedPasses = poolPasses.filter((pass) => scopedSet.has(pass.levelId));
   const {markIds, unmarkIds} = duplicateStateUpdates({
     poolGroups: scorePools,
+    songPoolGroups: songPools,
     poolPasses,
     scopedPasses,
   });
@@ -294,6 +420,7 @@ export async function syncExistingPassDuplicateGuesses(options: {
     unmarkedPassIds: unmarkIds,
     playerIds,
     scorePools: scorePools.length,
+    songPools: songPools.length,
   };
 }
 
@@ -304,6 +431,23 @@ export async function resyncScorePassDuplicates(levelIds: Iterable<number>): Pro
   const passIds = uniquePositiveIds([...result.markedPassIds, ...result.unmarkedPassIds]);
   if (passIds.length === 0) return;
   await reindexChartLinkDuplicateChanges(result.playerIds, passIds);
+}
+
+export async function resyncSongPassDuplicates(
+  songIds: Iterable<number | null | undefined>,
+  extraLevelIds: Iterable<number> = [],
+): Promise<void> {
+  const ids = uniquePositiveIds(songIds);
+  const extra = uniquePositiveIds(extraLevelIds);
+  if (ids.length === 0 && extra.length === 0) return;
+  const levels =
+    ids.length === 0
+      ? []
+      : await Level.findAll({
+          where: {songId: {[Op.in]: ids}},
+          attributes: ['id'],
+        });
+  await resyncScorePassDuplicates([...levels.map((row) => row.id), ...extra]);
 }
 
 export async function reindexChartLinkDuplicateChanges(

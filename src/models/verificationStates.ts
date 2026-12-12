@@ -52,8 +52,8 @@ export function parseArtistVerificationState(value: unknown): ArtistVerification
   return isArtistVerificationState(trimmed) ? trimmed : null;
 }
 
-/** Query/body parser for the independent TUF Verified flag. */
-export function parseTufVerifiedFlag(value: unknown): boolean | null {
+/** Query/body parser for boolean flags sent as bool, 0/1, or "true"/"false". */
+export function parseBooleanFlag(value: unknown): boolean | null {
   if (value === true || value === 1) return true;
   if (value === false || value === 0) return false;
   if (typeof value !== 'string') return null;
@@ -61,4 +61,9 @@ export function parseTufVerifiedFlag(value: unknown): boolean | null {
   if (trimmed === 'true' || trimmed === '1') return true;
   if (trimmed === 'false' || trimmed === '0') return false;
   return null;
+}
+
+/** Query/body parser for the independent TUF Verified flag. */
+export function parseTufVerifiedFlag(value: unknown): boolean | null {
+  return parseBooleanFlag(value);
 }

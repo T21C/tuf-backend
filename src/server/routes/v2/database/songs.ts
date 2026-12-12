@@ -4,7 +4,7 @@ import {Auth} from '@/server/middleware/auth.js';
 import {ApiDoc} from '@/server/middleware/apiDoc.js';
 import { standardErrorResponses, standardErrorResponses404500, standardErrorResponses500, idParamSpec, errorResponseSchema } from '@/server/schemas/v2/database/index.js';
 import Song, { parseSongVerificationState, SONG_VERIFICATION_STATES } from '@/models/songs/Song.js';
-import { parseTufVerifiedFlag } from '@/models/verificationStates.js';
+import { parseBooleanFlag, parseTufVerifiedFlag } from '@/models/verificationStates.js';
 import SongAlias from '@/models/songs/SongAlias.js';
 import SongLink from '@/models/songs/SongLink.js';
 import SongEvidence from '@/models/songs/SongEvidence.js';
@@ -26,6 +26,7 @@ import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchS
 import { parseSearchQuery, queryParserConfigs, extractFieldValues, extractGeneralSearchTerms } from '@/misc/utils/data/queryParser.js';
 import { songDurationSearchWhere, songDurationTerms } from '@/server/services/data/songDurationSearch.js';
 import { PaginationQuery } from '@/server/interfaces/models/index.js';
+import {resyncSongPassDuplicates} from '@/server/services/passes/chartLinkDuplicateGuess.js';
 
 
 const router: Router = Router();
@@ -713,17 +714,17 @@ router.post(
   ApiDoc({
     operationId: 'postSong',
     summary: 'Create song',
-    description: 'Create a song. Body: name, verificationState?, tufVerified?, aliases?. Super admin.',
+    description: 'Create a song. Body: name, verificationState?, tufVerified?, dedupeClears?, aliases?. Super admin.',
     tags: ['Database', 'Songs'],
     security: ['bearerAuth'],
-    requestBody: { description: 'name, verificationState, tufVerified, aliases', schema: { type: 'object', properties: { name: { type: 'string' }, verificationState: { type: 'string' }, tufVerified: { type: 'boolean' }, aliases: { type: 'array', items: { type: 'string' } } }, required: ['name'] }, required: true },
+    requestBody: { description: 'name, verificationState, tufVerified, dedupeClears, aliases', schema: { type: 'object', properties: { name: { type: 'string' }, verificationState: { type: 'string' }, tufVerified: { type: 'boolean' }, dedupeClears: { type: 'boolean' }, aliases: { type: 'array', items: { type: 'string' } } }, required: ['name'] }, required: true },
     responses: { 200: { description: 'Song created' }, 400: { schema: errorResponseSchema }, ...standardErrorResponses500 },
   }),
   async (req: Request, res: Response) => {
   let transaction: any;
   try {
     transaction = await sequelize.transaction();
-    const {name, verificationState, tufVerified, aliases} = req.body;
+    const {name, verificationState, tufVerified, dedupeClears, aliases} = req.body;
 
     if (!name || typeof name !== 'string') {
       await safeTransactionRollback(transaction);
@@ -742,11 +743,17 @@ router.post(
       await safeTransactionRollback(transaction);
       return res.status(400).json({error: 'Invalid tufVerified. Allowed values: true, false'});
     }
+    const parsedDedupeClears = parseBooleanFlag(dedupeClears);
+    if (dedupeClears !== undefined && dedupeClears !== null && dedupeClears !== '' && parsedDedupeClears === null) {
+      await safeTransactionRollback(transaction);
+      return res.status(400).json({error: 'Invalid dedupeClears. Allowed values: true, false'});
+    }
 
     const song = await Song.create({
       name: name.trim(),
       verificationState: parsedVerificationState ?? 'pending',
       tufVerified: parsedTufVerified === true,
+      dedupeClears: parsedDedupeClears === true,
     }, {transaction});
 
     // Add aliases if provided
@@ -783,11 +790,11 @@ router.put(
   ApiDoc({
     operationId: 'putSong',
     summary: 'Update song',
-    description: 'Update song name, verificationState, tufVerified, extraInfo, or durationMs. A durationMs number locks that length. null unlocks it and the agreed length is filled again. Super admin.',
+    description: 'Update song name, verificationState, tufVerified, dedupeClears, extraInfo, or durationMs. A durationMs number locks that length. null unlocks it and the agreed length is filled again. Super admin.',
     tags: ['Database', 'Songs'],
     security: ['bearerAuth'],
     params: { id: idParamSpec },
-    requestBody: { description: 'name, verificationState, tufVerified, extraInfo, durationMs', schema: { type: 'object', properties: { name: { type: 'string' }, verificationState: { type: 'string' }, tufVerified: { type: 'boolean' }, extraInfo: { type: 'string' }, durationMs: { oneOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] } } }, required: true },
+    requestBody: { description: 'name, verificationState, tufVerified, dedupeClears, extraInfo, durationMs', schema: { type: 'object', properties: { name: { type: 'string' }, verificationState: { type: 'string' }, tufVerified: { type: 'boolean' }, dedupeClears: { type: 'boolean' }, extraInfo: { type: 'string' }, durationMs: { oneOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] } } }, required: true },
     responses: { 200: { description: 'Song updated' }, ...standardErrorResponses404500 },
   }),
   async (req: Request, res: Response) => {
@@ -800,8 +807,9 @@ router.put(
       return res.status(404).json({error: 'Song not found'});
     }
 
-    const {name, verificationState, tufVerified, extraInfo, durationMs} = req.body;
+    const {name, verificationState, tufVerified, dedupeClears, extraInfo, durationMs} = req.body;
     let refillDuration = false;
+    const previousDedupeClears = song.dedupeClears;
 
     if (name && typeof name === 'string') {
       song.name = name.trim();
@@ -824,6 +832,14 @@ router.put(
       }
       song.tufVerified = parsedTufVerified;
     }
+    const parsedDedupeClears = parseBooleanFlag(dedupeClears);
+    if (dedupeClears !== undefined && dedupeClears !== null && dedupeClears !== '') {
+      if (parsedDedupeClears === null) {
+        await safeTransactionRollback(transaction);
+        return res.status(400).json({error: 'Invalid dedupeClears. Allowed values: true, false'});
+      }
+      song.dedupeClears = parsedDedupeClears;
+    }
     if (extraInfo !== undefined) {
       song.extraInfo = extraInfo === null || extraInfo === '' ? null : String(extraInfo).trim();
     }
@@ -845,6 +861,15 @@ router.put(
 
     await song.save({transaction});
     await transaction.commit();
+
+    if (previousDedupeClears !== song.dedupeClears) {
+      void resyncSongPassDuplicates([song.id]).catch((error) => {
+        logger.error('Failed to resync song-default pass duplicates after song update', {
+          songId: song.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
 
     if (refillDuration) {
       try {
@@ -938,6 +963,14 @@ router.post(
 
     await songService.mergeSongs(parseInt(req.params.id), parseInt(targetId));
     await transaction.commit();
+
+    void resyncSongPassDuplicates([parseInt(targetId)]).catch((error) => {
+      logger.error('Failed to resync song-default pass duplicates after song merge', {
+        sourceId: req.params.id,
+        targetId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
 
     return res.json({success: true});
   } catch (error) {

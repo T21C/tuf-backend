@@ -1,7 +1,7 @@
 /**
- * Mark existing score-subgroup reclears as `isDuplicate` so ranked
- * score keeps one slot per pool — the same rules as new clears.
- * Also unmarks song-auto and leftover flags that are no longer in a pool.
+ * Mark existing score-subgroup and song-default reclears as `isDuplicate`
+ * so ranked score keeps one slot per pool — the same rules as new clears.
+ * Also unmarks leftover flags that are no longer in a pool.
  *
  * Usage (from server/):
  *   npx tsx src/misc/scripts/backfillPassDuplicateGuesses.ts
@@ -72,6 +72,7 @@ async function main(): Promise<void> {
 
   logger.info('Duplicate guess sync computed', {
     scorePools: result.scorePools,
+    songPools: result.songPools,
     wouldMarkPasses: result.markedPassIds.length,
     wouldUnmarkPasses: result.unmarkedPassIds.length,
     players: result.playerIds.length,

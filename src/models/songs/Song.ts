@@ -19,6 +19,7 @@ type SongAttributes = {
   name: string;
   verificationState: SongVerificationState;
   tufVerified: boolean;
+  dedupeClears: boolean;
   extraInfo: string | null;
   durationMs: number | null;
   durationSpreadMs: number | null;
@@ -29,7 +30,7 @@ type SongAttributes = {
 
 type SongCreationAttributes = Optional<
   SongAttributes,
-  'id' | 'tufVerified' | 'durationMs' | 'durationSpreadMs' | 'durationLocked' | 'createdAt' | 'updatedAt'
+  'id' | 'tufVerified' | 'dedupeClears' | 'durationMs' | 'durationSpreadMs' | 'durationLocked' | 'createdAt' | 'updatedAt'
 >;
 
 class Song extends Model<SongAttributes, SongCreationAttributes> {
@@ -37,6 +38,7 @@ class Song extends Model<SongAttributes, SongCreationAttributes> {
   declare name: string;
   declare verificationState: SongAttributes['verificationState'];
   declare tufVerified: boolean;
+  declare dedupeClears: boolean;
   declare extraInfo: string | null;
   declare durationMs: number | null;
   declare durationSpreadMs: number | null;
@@ -70,6 +72,11 @@ Song.init(
       defaultValue: 'pending',
     },
     tufVerified: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+    dedupeClears: {
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: false,
@@ -109,6 +116,7 @@ Song.init(
       {fields: ['name']},
       {fields: ['verificationState']},
       {fields: ['tufVerified']},
+      {fields: ['dedupeClears']},
     ],
   },
 );

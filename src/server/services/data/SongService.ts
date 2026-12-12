@@ -314,6 +314,11 @@ class SongService {
       );
     }
 
+    if (source.dedupeClears && !target.dedupeClears) {
+      target.dedupeClears = true;
+      await target.save();
+    }
+
     // Update all references to point to target
     // Update levels
     await Level.update(
