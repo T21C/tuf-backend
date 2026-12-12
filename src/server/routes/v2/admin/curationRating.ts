@@ -10,7 +10,7 @@ import {
 } from '@/server/schemas/v2/admin/index.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import {safeTransactionRollback, sanitizeTextInput} from '@/misc/utils/Utility.js';
-import {canModerateCuration, canUseCurationZen, hasAnyFlag, hasFlag} from '@/misc/utils/auth/permissionUtils.js';
+import {canCurate, canModerateCuration, canUseCurationZen, hasFlag} from '@/misc/utils/auth/permissionUtils.js';
 import {permissionFlags} from '@/config/constants.js';
 import CurationRating from '@/models/curations/CurationRating.js';
 import CurationRatingDetail from '@/models/curations/CurationRatingDetail.js';
@@ -71,24 +71,12 @@ function denyZen(user: Express.Request['user'], res: Response): boolean {
 }
 const elasticsearchService = ElasticsearchService.getInstance();
 
-const SETTLE_FLAGS = [
-  permissionFlags.CURATOR,
-  permissionFlags.HEAD_CURATOR,
-  permissionFlags.SUPER_ADMIN,
-];
-const SAVE_FLAGS = [
-  permissionFlags.RATER,
-  permissionFlags.CURATOR,
-  permissionFlags.HEAD_CURATOR,
-  permissionFlags.SUPER_ADMIN,
-];
-
 function canSaveCurationRating(user: Express.Request['user']): boolean {
-  return Boolean(user && hasAnyFlag(user, SAVE_FLAGS));
+  return canCurate(user);
 }
 
 function canSettleCurationRating(user: Express.Request['user']): boolean {
-  return Boolean(user && hasAnyFlag(user, SETTLE_FLAGS));
+  return canCurate(user);
 }
 
 function readRatedInZen(body: Record<string, unknown>): boolean {
@@ -117,7 +105,7 @@ router.get(
     operationId: 'getAdminCurationRatings',
     summary: 'Open curation rating queue (paged)',
     description:
-      'Paged pending curation ratings (confirmedAt null, toCuration true). Query: offset, limit, sort, order, myRated, query.',
+      'Paged pending curation ratings (confirmedAt null, toCuration true). Query uses the public level search syntax. sort is id, ratings, updatedAt, createdAt, or a level sort (RECENT, DIFF, CLEARS, TOTAL_CLEARS, LIKES, BASESCORE, BPM, TILES, TIME, RANDOM) with order ASC|DESC. RANDOM accepts seed. Also: offset, limit, myRated, query, flow.',
     tags: ['Admin', 'Curation Rating'],
     responses: {200: {description: 'Paged curation ratings'}, ...standardErrorResponses500},
   }),
@@ -483,7 +471,7 @@ router.put(
         return res.status(403).json({error: 'User is banned from rating'});
       }
       if (!canSaveCurationRating(req.user)) {
-        return res.status(403).json({error: 'Rater or curator access required'});
+        return res.status(403).json({error: 'Curator access required'});
       }
 
       const id = parseInt(String(req.params.id), 10);
@@ -585,7 +573,7 @@ router.delete(
         return res.status(403).json({error: 'Head curator access required'});
       }
       if (isOwn && !canSaveCurationRating(req.user)) {
-        return res.status(403).json({error: 'Rater or curator access required'});
+        return res.status(403).json({error: 'Curator access required'});
       }
 
       transaction = await sequelize.transaction();

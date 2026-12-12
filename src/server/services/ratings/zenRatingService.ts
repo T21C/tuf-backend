@@ -10,6 +10,7 @@ import {
   getSongName,
 } from '@/misc/utils/data/levelHelpers.js';
 import { getPrimaryVideoLink } from '@/misc/utils/data/videoLinkParts.js';
+import { emptyRatingQueueLevelFilters } from '@/misc/utils/data/ratingQueueLevelFilters.js';
 import {
   buildCompleteRatingById,
   getRatingListPage,
@@ -125,6 +126,8 @@ export async function dealZenDeck(
     includeRequestBands,
     userId,
     levelIdsFilter: null,
+    seed: null,
+    ...emptyRatingQueueLevelFilters(),
   });
 
   const candidateIds: number[] = [];

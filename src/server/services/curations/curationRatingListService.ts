@@ -18,7 +18,16 @@ import SongAlias from '@/models/songs/SongAlias.js';
 import SongCredit from '@/models/songs/SongCredit.js';
 import Artist from '@/models/artists/Artist.js';
 import ArtistAlias from '@/models/artists/ArtistAlias.js';
-import {searchCurationQueueLevelIds} from '@/server/services/elasticsearch/search/levels/levelSearch.js';
+import {
+  orderLevelIds,
+  searchCurationQueueLevelIds,
+} from '@/server/services/elasticsearch/search/levels/levelSearch.js';
+import {isLevelQueueSort, orderRowsByLevelIds} from '@/misc/utils/data/ratingQueueSort.js';
+import {
+  ratingQueueLevelFiltersActive,
+  type RatingQueueLevelFilters,
+} from '@/misc/utils/data/ratingQueueLevelFilters.js';
+import {parseFacetQueryString} from '@/misc/utils/search/facetQuery.js';
 import {fetchLevelsByIdsFromElasticsearch} from '@/server/services/elasticsearch/search/levels/fetchLevelsByIdsFromElasticsearch.js';
 import {pruneLevelForRatingList} from '@/server/services/elasticsearch/search/levels/ratingReferencedLevelSerialize.js';
 import {normalizeMiscTypeIds} from '@/misc/utils/data/curationRatingPicks.js';
@@ -37,7 +46,6 @@ import {
   type CurationFlowId,
 } from '@/misc/utils/data/curationFlow.js';
 import {
-  parseCurationQueueCommaIds,
   type CurationRatingListQuery,
 } from '@/misc/utils/data/curationRatingListQuery.js';
 
@@ -319,16 +327,27 @@ async function loadCurationTypeRefs(): Promise<CurationAverageTypeRef[]> {
   return rows.map((row) => ({id: row.id, name: row.name}));
 }
 
+function queueEsFilters(filters: RatingQueueLevelFilters, flow: CurationFlowId | null) {
+  return {
+    flow,
+    clearedFilter: filters.clearedFilter,
+    availableDlFilter: filters.availableDlFilter,
+    specialDifficulties: filters.specialDifficulties,
+    pguRange: filters.pguFrom && filters.pguTo
+      ? {from: filters.pguFrom, to: filters.pguTo}
+      : undefined,
+    facetQueryV1: parseFacetQueryString(filters.facetQuery),
+  };
+}
+
 async function resolveSearchLevelIds(
-  textQuery: string,
-  flow: CurationFlowId | null,
+  params: CurationRatingListQuery,
 ): Promise<number[] | 'empty' | null> {
-  if (!textQuery) return null;
-  const commaIds = parseCurationQueueCommaIds(textQuery);
-  if (commaIds) {
-    return commaIds.length > 0 ? commaIds : 'empty';
-  }
-  const matched = await searchCurationQueueLevelIds(textQuery, {flow});
+  if (!params.query && !ratingQueueLevelFiltersActive(params)) return null;
+  const matched = await searchCurationQueueLevelIds(
+    params.query,
+    queueEsFilters(params, params.flow),
+  );
   if (matched.length === 0) return 'empty';
   return matched;
 }
@@ -492,7 +511,7 @@ export async function getCurationRatingListPage(params: CurationRatingListQuery)
     return {results: [], total: 0, offset: params.offset, limit: params.limit, hasMore: false};
   }
 
-  const searchIds = await resolveSearchLevelIds(params.query, params.flow);
+  const searchIds = await resolveSearchLevelIds(params);
   if (searchIds === 'empty') {
     return {results: [], total: 0, offset: params.offset, limit: params.limit, hasMore: false};
   }
@@ -542,6 +561,36 @@ export async function getCurationRatingListPage(params: CurationRatingListQuery)
         : params.sort === 'createdAt'
           ? [['createdAt', params.order]]
           : [['updatedAt', params.order]];
+
+  if (isLevelQueueSort(params.sort)) {
+    const allRows = await CurationRating.findAll({
+      where,
+      include: [levelInclude],
+      order: [['id', 'ASC']],
+      subQuery: false,
+    });
+    const ordered = await orderLevelIds(
+      allRows.map((row) => row.levelId),
+      params.sort,
+      params.order,
+      params.seed,
+    );
+    const sorted = orderRowsByLevelIds(allRows, ordered.ids, (row) => row.levelId);
+    const pageRows = sorted.slice(params.offset, params.offset + params.limit);
+    const results = (await hydrateCurationRatingListRows(pageRows)).filter((row) => {
+      if (params.vote === 'include') return true;
+      const isVote = row.isDiscordVote === true;
+      return params.vote === 'only' ? isVote : !isVote;
+    });
+    return {
+      results,
+      total: sorted.length,
+      offset: params.offset,
+      limit: params.limit,
+      hasMore: params.offset + params.limit < sorted.length,
+      ...(ordered.seed != null ? {seed: ordered.seed} : {}),
+    };
+  }
 
   const total = await CurationRating.count({
     where,

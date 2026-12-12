@@ -1,10 +1,8 @@
-import {Op} from 'sequelize';
 import Creator from '@/models/credits/Creator.js';
 import Team from '@/models/credits/Team.js';
 import Difficulty from '@/models/levels/Difficulty.js';
 import Level from '@/models/levels/Level.js';
 import LevelCredit from '@/models/levels/LevelCredit.js';
-import Pass from '@/models/passes/Pass.js';
 import Curation from '@/models/curations/Curation.js';
 import CurationType from '@/models/curations/CurationType.js';
 import User from '@/models/auth/User.js';
@@ -151,23 +149,7 @@ async function loadChart(levelId: number): Promise<Level | null> {
   });
 }
 
-async function topScoreClearVideoUrl(levelId: number): Promise<string> {
-  const pass = await Pass.findOne({
-    where: {
-      levelId,
-      isDeleted: false,
-      isHidden: false,
-      videoLink: {[Op.and]: [{[Op.ne]: null}, {[Op.ne]: ''}]},
-    },
-    order: [['scoreV2', 'DESC'], ['id', 'DESC']],
-    attributes: ['videoLink'],
-  });
-  return typeof pass?.videoLink === 'string' ? pass.videoLink.trim() : '';
-}
-
-async function followUpVideoUrl(levelId: number, chart: Level | null): Promise<string> {
-  const fromClear = await topScoreClearVideoUrl(levelId);
-  if (fromClear) return getPrimaryVideoLink(fromClear) || fromClear;
+function chartVideoUrl(chart: Level | null): string {
   return getPrimaryVideoLink(chart?.videoLink);
 }
 
@@ -292,7 +274,7 @@ export async function createCurationThread(input: {
   ].join('\n'));
   const mention = await createdByLine(input.actorUserId);
   const team = teamPing(input.ping === true);
-  const videoUrl = await followUpVideoUrl(input.levelId, chart);
+  const videoUrl = chartVideoUrl(chart);
   const message = await executeWebhook(
     discussionWebhookUrl(),
     {

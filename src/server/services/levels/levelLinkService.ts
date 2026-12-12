@@ -158,17 +158,33 @@ function maxSubgroup(
 
 export type SubgroupField = keyof LinkSubgroups;
 
+/** Ranked 1 is always valid so a lone chart can opt out of song-default pooling. */
+export function maxSubgroupOption(memberCount: number): number {
+  return Math.max(1, memberCount);
+}
+
+export function hasAnySubgroup(row: LinkSubgroups): boolean {
+  return row.chartSubgroup != null || row.vfxSubgroup != null || row.scoreSubgroup != null;
+}
+
+export function shouldKeepLinkGroup(members: Array<LinkSubgroups>): boolean {
+  if (members.length >= 2) return true;
+  if (members.length === 1) return hasAnySubgroup(members[0]);
+  return false;
+}
+
 export function parseSubgroupValue(
   value: unknown,
   memberCount: number,
   field: string,
 ): number | null {
+  const max = maxSubgroupOption(memberCount);
   if (value == null) return null;
   if (typeof value !== 'number' || !Number.isInteger(value)) {
-    throw new LevelLinkError(`${field} must be null or an integer 1–${memberCount}`, 400);
+    throw new LevelLinkError(`${field} must be null or an integer 1–${max}`, 400);
   }
-  if (value < 1 || value > memberCount) {
-    throw new LevelLinkError(`${field} must be null or an integer 1–${memberCount}`, 400);
+  if (value < 1 || value > max) {
+    throw new LevelLinkError(`${field} must be null or an integer 1–${max}`, 400);
   }
   return value;
 }
@@ -194,7 +210,7 @@ export async function getLinkedLevels(
     includeHidden: options.includeHidden,
   });
 
-  if (levels.length < 2) {
+  if (levels.length < 2 && !options.includeHidden) {
     return emptyLinkedLevelsResult();
   }
 
@@ -329,7 +345,8 @@ export async function removeMember(
 
     await member.destroy({transaction});
 
-    if (allMembers.length - 1 < 2) {
+    const remaining = allMembers.filter((row) => row.levelId !== memberLevelId);
+    if (!shouldKeepLinkGroup(remaining)) {
       await LevelLinkMember.destroy({
         where: {groupId: anchorMember.groupId},
         transaction,
@@ -370,25 +387,56 @@ export async function updateMemberSubgroups(
     );
   }
 
-  const anchorMember = await LevelLinkMember.findOne({where: {levelId: anchorLevelId}});
-  if (!anchorMember) {
-    throw new LevelLinkError('Level is not in a link group', 404);
-  }
+  return withTransaction(undefined, async (transaction) => {
+    let anchorMember = await LevelLinkMember.findOne({
+      where: {levelId: anchorLevelId},
+      transaction,
+    });
+    if (!anchorMember) {
+      if (memberLevelId !== anchorLevelId) {
+        throw new LevelLinkError('Level is not in a link group', 404);
+      }
+      const group = await LevelLinkGroup.create({}, {transaction});
+      anchorMember = await LevelLinkMember.create(
+        {
+          groupId: group.id,
+          levelId: anchorLevelId,
+          chartSubgroup: null,
+          vfxSubgroup: null,
+          scoreSubgroup: null,
+        },
+        {transaction},
+      );
+    }
 
-  const members = await LevelLinkMember.findAll({
-    where: {groupId: anchorMember.groupId},
+    const members = await LevelLinkMember.findAll({
+      where: {groupId: anchorMember.groupId},
+      transaction,
+    });
+    const member = members.find((row) => row.levelId === memberLevelId);
+    if (!member) {
+      throw new LevelLinkError('Level is not in this link group', 404);
+    }
+
+    const memberCount = members.length;
+    const updates: Partial<LinkSubgroups> = {};
+    for (const field of fields) {
+      updates[field] = parseSubgroupValue(flags[field], memberCount, field);
+    }
+    await member.update(updates, {transaction});
+
+    const nextMembers = members.map((row) => (row.levelId === member.levelId ? member : row));
+    if (!shouldKeepLinkGroup(nextMembers)) {
+      await LevelLinkMember.destroy({
+        where: {groupId: anchorMember.groupId},
+        transaction,
+      });
+      await LevelLinkGroup.destroy({
+        where: {id: anchorMember.groupId},
+        transaction,
+      });
+    }
+
+    return {affectedLevelIds: members.map((row) => row.levelId)};
   });
-  const member = members.find((row) => row.levelId === memberLevelId);
-  if (!member) {
-    throw new LevelLinkError('Level is not in this link group', 404);
-  }
-
-  const memberCount = members.length;
-  const updates: Partial<LinkSubgroups> = {};
-  for (const field of fields) {
-    updates[field] = parseSubgroupValue(flags[field], memberCount, field);
-  }
-  await member.update(updates);
-
-  return {affectedLevelIds: members.map((row) => row.levelId)};
 }

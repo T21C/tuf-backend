@@ -1,3 +1,4 @@
+import {emptyRatingQueueLevelFilters} from '@/misc/utils/data/ratingQueueLevelFilters.js';
 import {
   buildCompleteCurationRatingById,
   getCurationRatingListPage,
@@ -51,6 +52,8 @@ export async function dealZenCurationDeck(
     flows: curationFlowsForZenPools(pools),
     vote: 'exclude',
     userId,
+    seed: null,
+    ...emptyRatingQueueLevelFilters(),
   });
 
   const candidateIds: number[] = [];

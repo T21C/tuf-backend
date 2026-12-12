@@ -46,11 +46,6 @@ export const hasFlag = (user: PermissionInput, permission: bigint): boolean => {
   return (flags & permission) === permission;
 };
 
-/** Flow 1 exact-match settle. Swap the body when a rating-manager flag exists. */
-export const canApplyAutoRank = (user: PermissionInput): boolean => {
-  return hasFlag(user, permissionFlags.RATER);
-};
-
 /**
  * Check if a user has any of the specified permissions
  * @param user - User object or permission flags
@@ -61,22 +56,72 @@ export const hasAnyFlag = (user: PermissionInput, permissions: bigint[]): boolea
   return permissions.some(permission => (flags & permission) === permission);
 };
 
+/**
+ * Exclusive role bits. These two lists must stay disjoint.
+ * SUPER_ADMIN is in neither list: it is the only role that can do both jobs.
+ * Granting a flag from one list clears every flag in the other.
+ */
+export const CURATION_ROLE_FLAGS = [
+  permissionFlags.CURATOR,
+  permissionFlags.HEAD_CURATOR,
+] as const;
+
+export const RATING_MANAGER_ROLE_FLAGS = [
+  permissionFlags.RATER,
+] as const;
+
+/** Curation queue, votes, zen, and settle. Rating managers are not included. */
+export const canCurate = (user: PermissionInput): boolean => {
+  if (hasFlag(user, permissionFlags.SUPER_ADMIN)) return true;
+  if (hasAnyFlag(user, [...RATING_MANAGER_ROLE_FLAGS])) return false;
+  return hasAnyFlag(user, [...CURATION_ROLE_FLAGS]);
+};
+
+/**
+ * Official difficulty-rating staff (manager votes, manager presence, rerate review).
+ * Curator roles are not included. Super admin remains a superset.
+ */
+export const isRatingManager = (user: PermissionInput): boolean => {
+  if (hasFlag(user, permissionFlags.SUPER_ADMIN)) return true;
+  if (hasAnyFlag(user, [...CURATION_ROLE_FLAGS])) return false;
+  return hasAnyFlag(user, [...RATING_MANAGER_ROLE_FLAGS]);
+};
+
+/** Non-community difficulty vote and flow-1 settle. Requires the rater bit, and not a curator. */
+export const canCastManagerVote = (user: PermissionInput): boolean => {
+  return hasFlag(user, permissionFlags.RATER) && isRatingManager(user);
+};
+
+/** Flow 1 exact-match settle. */
+export const canApplyAutoRank = (user: PermissionInput): boolean => {
+  return canCastManagerVote(user);
+};
+
+/** Drop the other domain's exclusive roles when one of these roles is granted. */
+export const flagsAfterRoleGrant = (user: PermissionInput, roleFlag: bigint): bigint => {
+  let next = extractPermissionFlags(user) | roleFlag;
+  const grantsCuration = CURATION_ROLE_FLAGS.some((flag) => flag === roleFlag);
+  const grantsRatingManager = RATING_MANAGER_ROLE_FLAGS.some((flag) => flag === roleFlag);
+  if (grantsCuration) {
+    for (const flag of RATING_MANAGER_ROLE_FLAGS) next &= ~flag;
+  }
+  if (grantsRatingManager) {
+    for (const flag of CURATION_ROLE_FLAGS) next &= ~flag;
+  }
+  return next;
+};
+
 /** Super-admin-equivalent control over curation queue actions (others' votes, Discord threads). */
 export const canModerateCuration = (user: PermissionInput): boolean => {
+  if (!canCurate(user)) return false;
   return hasAnyFlag(user, [permissionFlags.HEAD_CURATOR, permissionFlags.SUPER_ADMIN]);
 };
 
-/** Curation announcements: head curator and super admin. */
+/** Curation announcements: head curator and super admin. Rating managers are excluded. */
 export {canAnnounceCurations} from './announcementAccess.js';
 
-/** Curation Zen Mode only. Difficulty Zen stays open to any signed-in rater. */
-export const canUseCurationZen = (user: PermissionInput): boolean => {
-  return hasAnyFlag(user, [
-    permissionFlags.CURATOR,
-    permissionFlags.HEAD_CURATOR,
-    permissionFlags.SUPER_ADMIN,
-  ]);
-};
+/** Curation Zen Mode only. Difficulty Zen stays open to any signed-in user. */
+export const canUseCurationZen = canCurate;
 
 /** Review the level/pass submission queue. Super admin is a superset. */
 export const canReviewSubmissions = (user: PermissionInput): boolean => {
@@ -295,8 +340,16 @@ export const setUserPermissionAndSave = async (
   transaction?: Transaction
 ): Promise<void> => {
   const newFlags = setUserPermission(user, permission, value);
+  await savePermissionFlags(user, newFlags, transaction);
+};
+
+export const savePermissionFlags = async (
+  user: User,
+  nextFlags: bigint,
+  transaction?: Transaction
+): Promise<void> => {
   await user.update({
-    permissionFlags: newFlags,
+    permissionFlags: nextFlags,
     permissionVersion: (user.permissionVersion || 0) + 1
   }, { transaction });
 };

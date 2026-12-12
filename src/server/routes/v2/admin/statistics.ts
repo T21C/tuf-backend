@@ -10,7 +10,7 @@ import User from '@/models/auth/User.js';
 import RatingAccuracyStats from '@/models/levels/RatingAccuracyStats.js';
 import { Op } from 'sequelize';
 import { logger } from '@/server/services/core/LoggerService.js';
-import { permissionFlags } from '@/config/constants.js';
+import { CURATION_ROLE_FLAGS, RATING_MANAGER_ROLE_FLAGS } from '@/misc/utils/auth/permissionUtils.js';
 import { Cache } from '@/server/middleware/cache.js';
 import { PaginationQuery } from '@/server/interfaces/models/index.js';
 import { RATING_ACCURACY_PROVISIONAL_N } from '@/misc/utils/data/ratingAccuracy.js';
@@ -174,13 +174,13 @@ router.get(
 
 const RATING_ACTIVITY_SOURCE: ActivityLeaderboardSource = {
   detailModel: RatingDetail,
-  rosterFlags: [permissionFlags.RATER],
+  rosterFlags: RATING_MANAGER_ROLE_FLAGS,
   excludedUsernames: EXCLUDED_TOP_RATER_USERNAMES,
 };
 
 const CURATION_ACTIVITY_SOURCE: ActivityLeaderboardSource = {
   detailModel: CurationRatingDetail,
-  rosterFlags: [permissionFlags.CURATOR, permissionFlags.HEAD_CURATOR],
+  rosterFlags: CURATION_ROLE_FLAGS,
   excludedUsernames: [],
 };
 
