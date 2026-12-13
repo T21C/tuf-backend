@@ -5,7 +5,9 @@ import {
   countActivePoints,
   decideThreshold,
   incidentReasonLine,
+  isBuiltinOtherSlug,
   ladderStep,
+  otherReasonNeedsExplanation,
   pickLocale,
   resolvePunishment,
   warningWindow,
@@ -103,6 +105,15 @@ test('decline text names each rule and keeps a staff note', () => {
     composeActionReason(['Non-Strict Clear (+1 warning, starts after the grace period)'], 'Fix the video'),
     'Non-Strict Clear (+1 warning, starts after the grace period)\n\nFix the video',
   );
+});
+
+test('other is a decline reason that still needs an explanation', () => {
+  assert.equal(isBuiltinOtherSlug('pass-other'), true);
+  assert.equal(isBuiltinOtherSlug('level-other'), true);
+  assert.equal(isBuiltinOtherSlug('macro'), false);
+  assert.equal(otherReasonNeedsExplanation(['pausing'], ''), false);
+  assert.equal(otherReasonNeedsExplanation(['pass-other'], '  '), true);
+  assert.equal(otherReasonNeedsExplanation(['level-other', 'mischarted'], 'The tiles stop early'), false);
 });
 
 test('missing translations fall back to English', () => {

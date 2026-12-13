@@ -4,7 +4,11 @@ import {Auth} from '@/server/middleware/auth.js';
 import { ApiDoc } from '@/server/middleware/apiDoc.js';
 import { standardErrorResponses404500, idParamSpec, errorResponseSchema } from '@/server/schemas/v2/database/index.js';
 import Artist, { parseArtistVerificationState, ARTIST_VERIFICATION_STATES } from '@/models/artists/Artist.js';
-import { parseTufVerifiedFlag } from '@/models/verificationStates.js';
+import {
+  ARTIST_GEN_AI_STANCES,
+  parseArtistGenAiStance,
+  parseTufVerifiedFlag,
+} from '@/models/verificationStates.js';
 import ArtistAlias from '@/models/artists/ArtistAlias.js';
 import ArtistLink from '@/models/artists/ArtistLink.js';
 import ArtistEvidence from '@/models/artists/ArtistEvidence.js';
@@ -560,7 +564,7 @@ router.put('/:id([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Res
       return res.status(404).json({error: 'Artist not found'});
     }
 
-    const {name, verificationState, tufVerified, extraInfo} = req.body;
+    const {name, verificationState, tufVerified, extraInfo, genAiStance} = req.body;
 
     if (name && typeof name === 'string') {
       artist.name = name.trim();
@@ -586,6 +590,16 @@ router.put('/:id([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Res
     }
     if (extraInfo !== undefined) {
       artist.extraInfo = extraInfo === null || extraInfo === '' ? null : String(extraInfo).trim();
+    }
+    if (genAiStance !== undefined && genAiStance !== null && genAiStance !== '') {
+      const parsedGenAiStance = parseArtistGenAiStance(genAiStance);
+      if (!parsedGenAiStance) {
+        await safeTransactionRollback(transaction);
+        return res.status(400).json({
+          error: `Invalid genAiStance. Allowed values: ${ARTIST_GEN_AI_STANCES.join(', ')}`,
+        });
+      }
+      artist.genAiStance = parsedGenAiStance;
     }
 
     await artist.save({transaction});

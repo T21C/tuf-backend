@@ -1,12 +1,14 @@
 import { Op, type Transaction } from 'sequelize';
 import Song from '@/models/songs/Song.js';
 import Artist from '@/models/artists/Artist.js';
+import SongCredit from '@/models/songs/SongCredit.js';
 import LevelTag from '@/models/levels/LevelTag.js';
 import { isAutomaticLevelTagName } from '@/misc/utils/data/automaticLevelTags.js';
 import { computeSubmissionEvidenceRequirements } from '@/server/submissions/submissionEvidenceRules.js';
 
 import { formError } from '../shared/errors.js';
 import type { LevelFormSanitised } from './dto.js';
+import { artistIdsForGenAiCheck, genAiAcknowledgementMissing } from './genAiAcknowledgement.js';
 
 export interface EvidenceRequirements {
   requiresSongEvidence: boolean;
@@ -36,6 +38,43 @@ export async function validateLevelReferences(
     }
   }
   await assertRequestedTagIdsExist(sanitized.tagIds, transaction);
+  await assertGenAiAcknowledged(sanitized, transaction);
+}
+
+async function assertGenAiAcknowledged(
+  sanitized: LevelFormSanitised,
+  transaction: Transaction,
+): Promise<void> {
+  let songCreditArtistIds: number[] = [];
+  if (!sanitized.isNewSongRequest && sanitized.songId != null) {
+    const credits = await SongCredit.findAll({
+      where: {songId: sanitized.songId},
+      attributes: ['artistId'],
+      transaction,
+    });
+    songCreditArtistIds = credits.map((credit) => credit.artistId);
+  }
+  const artistIds = artistIdsForGenAiCheck({
+    isNewSongRequest: sanitized.isNewSongRequest,
+    songId: sanitized.songId,
+    songCreditArtistIds,
+    artistRequests: sanitized.artistRequests,
+  });
+  if (artistIds.length === 0) return;
+  const artists = await Artist.findAll({
+    where: {id: {[Op.in]: artistIds}},
+    attributes: ['id', 'genAiStance'],
+    transaction,
+  });
+  if (!genAiAcknowledgementMissing(
+    artists.map((artist) => artist.genAiStance),
+    sanitized.genAiAcknowledged,
+  )) {
+    return;
+  }
+  throw formError.bad('Confirm you followed the genAI requirements of the credited artists', {
+    field: 'genAiAcknowledged',
+  });
 }
 
 export async function assertRequestedTagIdsExist(

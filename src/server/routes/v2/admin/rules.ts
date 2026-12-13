@@ -232,6 +232,7 @@ router.post(
       if (!playerId) return res.status(400).json({error: 'Invalid player id'});
       const applied = await applyPassRules({
         ruleIds: idList(req.body?.ruleIds),
+        includeOther: req.body?.other === true,
         playerId,
         actorId: req.user?.id ?? null,
         passId: positiveId(req.body?.passId),

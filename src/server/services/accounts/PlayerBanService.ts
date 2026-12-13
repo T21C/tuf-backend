@@ -30,7 +30,29 @@ export {
 } from '@/server/services/accounts/playerBanUtils.js';
 export type {BanDurationInput, BanDurationUnit} from '@/server/services/accounts/playerBanUtils.js';
 
-async function updateAffectedLevelsWorldsFirst(playerId: number, transaction?: Transaction) {
+const pendingWorldsFirstPassIds = new WeakMap<Player, number[]>();
+
+function rememberWorldsFirstPassIds(player: Player, passIds: number[]): void {
+  if (passIds.length === 0) return;
+  const current = pendingWorldsFirstPassIds.get(player) ?? [];
+  pendingWorldsFirstPassIds.set(player, [...new Set([...current, ...passIds])]);
+}
+
+function takeWorldsFirstPassIds(player: Player): number[] {
+  const passIds = pendingWorldsFirstPassIds.get(player) ?? [];
+  pendingWorldsFirstPassIds.delete(player);
+  return passIds;
+}
+
+/**
+ * Move world's first and world's first PP off this player's clears when they are
+ * banned, or restore them when the ban ends. Must run after `isBanned` is written
+ * and on the same transaction so the flag query sees the new ban state.
+ */
+export async function reassignPlayerWorldsFirstPasses(
+  playerId: number,
+  transaction?: Transaction,
+): Promise<number[]> {
   const affectedLevels = await Pass.findAll({
     where: {
       playerId,
@@ -58,12 +80,44 @@ async function updateAffectedLevelsWorldsFirst(playerId: number, transaction?: T
     levelIds.add(row.levelId);
   }
 
-  // Lazy import: passes/index also mounts search routes that construct PlayerStatsService
-  // at module load. A static import here cycles through ModifierService on boot.
-  const {updateWorldsFirstFlags} = await import('@/server/routes/v2/database/passes/index.js');
+  // Lazy import: worldsFirst pulls in badge snapshotting. passes/index also mounts
+  // search routes that construct PlayerStatsService at module load.
+  const {updateWorldsFirstFlags} = await import('@/server/services/passes/worldsFirst.js');
+  const touched = new Set<number>();
   for (const levelId of levelIds) {
-    await updateWorldsFirstFlags(levelId, transaction);
+    const passIds = await updateWorldsFirstFlags(levelId, transaction, playerId);
+    for (const id of passIds) touched.add(id);
   }
+  return [...touched];
+}
+
+/** Reindex clears whose world's first flags changed, and drop cached level pass lists. */
+export async function reindexPassesForWorldsFirstChange(passIds: number[]): Promise<void> {
+  const ids = [...new Set(passIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (ids.length === 0) return;
+  try {
+    const rows = await Pass.findAll({
+      attributes: ['levelId'],
+      where: {id: {[Op.in]: ids}},
+      raw: true,
+    }) as unknown as Array<{levelId: number}>;
+    const levelIds = [...new Set(rows.map((row) => Number(row.levelId)).filter((id) => Number.isInteger(id) && id > 0))];
+    await ElasticsearchService.getInstance().reindexPasses(ids);
+    if (levelIds.length > 0) {
+      await CacheInvalidation.invalidateTags([
+        'Passes',
+        'levels:all',
+        ...levelIds.map((id) => `level:${id}`),
+      ]);
+    }
+  } catch (err) {
+    logger.warn('Failed to refresh passes after a worlds-first change', err);
+  }
+}
+
+export async function refreshWorldsFirstSearch(playerId: number, passIds: number[]): Promise<void> {
+  await reindexPassesForWorldsFirstChange(passIds);
+  await reindexBanSideEffects(playerId);
 }
 
 async function reindexBanSideEffects(playerId: number): Promise<void> {
@@ -117,7 +171,7 @@ export async function finalizePlayerBanSideEffects(player: Player): Promise<void
   if (player.user) {
     await CacheInvalidation.invalidateUser(player.user.id);
   }
-  await reindexBanSideEffects(player.id);
+  await refreshWorldsFirstSearch(player.id, takeWorldsFirstPassIds(player));
 }
 
 export type SetRerateRequestBanInput =
@@ -225,7 +279,8 @@ export async function setPlayerBanStatus(
     if (player.user) {
       await setUserPermissionAndSave(player.user, permissionFlags.BANNED, isBanned, transaction);
     }
-    await updateAffectedLevelsWorldsFirst(player.id, transaction);
+    const shiftedPassIds = await reassignPlayerWorldsFirstPasses(player.id, transaction);
+    rememberWorldsFirstPassIds(player, shiftedPassIds);
     if (ownsTransaction) {
       await transaction.commit();
       await finalizePlayerBanSideEffects(player);

@@ -368,6 +368,7 @@ async function createSubmissionRows(args: {
       wsLink: sanitized.wsLink || '',
       notes: sanitized.notes,
       requestedTagIds: sanitized.tagIds.length > 0 ? sanitized.tagIds : null,
+      genAiAcknowledged: sanitized.genAiAcknowledged,
       status: 'pending',
       charter: '',
       vfxer: '',

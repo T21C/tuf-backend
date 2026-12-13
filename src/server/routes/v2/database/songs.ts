@@ -483,7 +483,7 @@ router.get(
             {
               model: Artist,
               as: 'artist',
-              attributes: ['id', 'name', 'avatarUrl']
+              attributes: ['id', 'name', 'avatarUrl', 'genAiStance']
             }
           ]
         }
@@ -650,7 +650,7 @@ router.get(
             {
               model: Artist,
               as: 'artist',
-              attributes: ['id', 'name', 'avatarUrl', 'verificationState']
+              attributes: ['id', 'name', 'avatarUrl', 'verificationState', 'genAiStance']
             }
           ]
         }

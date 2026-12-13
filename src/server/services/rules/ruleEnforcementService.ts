@@ -17,7 +17,7 @@ import {
   setPlayerBanStatus,
 } from '@/server/services/accounts/PlayerBanService.js';
 import {safeTransactionRollback} from '@/misc/utils/Utility.js';
-import {loadPassPolicy} from '@/server/services/rules/ruleCatalogService.js';
+import {ensurePassOtherRuleId, loadPassPolicy} from '@/server/services/rules/ruleCatalogService.js';
 import {
   addMonths,
   banStateOf,
@@ -25,6 +25,7 @@ import {
   countActivePoints,
   decideThreshold,
   incidentReasonLine,
+  otherReasonNeedsExplanation,
   pickLocale,
   punishmentNeedsPlayer,
   resolvePunishment,
@@ -96,8 +97,15 @@ async function loadPassOffenseRules(ruleIds: number[]): Promise<LoadedRule[]> {
   });
 }
 
-export async function assertPassRulesApplicable(ruleIds: number[], playerId: number | null): Promise<void> {
+export async function assertPassRulesApplicable(
+  ruleIds: number[],
+  playerId: number | null,
+  note: string | null = null,
+): Promise<void> {
   const rules = await loadPassOffenseRules(ruleIds);
+  if (otherReasonNeedsExplanation(rules.map((rule) => rule.slug), note)) {
+    throw new RuleActionError(400, 'Explain the other reason in the note');
+  }
   if (rules.some((rule) => punishmentNeedsPlayer(rule.punishment.kind)) && !playerId) {
     throw new RuleActionError(400, 'Assign a player before applying a warning or ban');
   }
@@ -119,14 +127,21 @@ export async function applyPassRules(input: {
   submissionId?: number | null;
   passId?: number | null;
   note?: string | null;
+  includeOther?: boolean;
   transaction?: Transaction;
 }): Promise<{reasonText: string; banPlayer: Player | null}> {
+  const ruleIds = input.includeOther
+    ? await ensurePassOtherRuleId(input.ruleIds.slice(0, 39))
+    : input.ruleIds;
   const external = input.transaction;
   const transaction = external ?? await sequelize.transaction();
   let banPlayer: Player | null = null;
   try {
-    const rules = await loadPassOffenseRules(input.ruleIds);
+    const rules = await loadPassOffenseRules(ruleIds);
     if (!rules.length) throw new RuleActionError(400, 'Choose at least one rule');
+    if (otherReasonNeedsExplanation(rules.map((rule) => rule.slug), input.note)) {
+      throw new RuleActionError(400, 'Explain the other reason in the note');
+    }
     const needsPlayer = rules.some((rule) => punishmentNeedsPlayer(rule.punishment.kind));
     if (needsPlayer && !input.playerId) {
       throw new RuleActionError(400, 'Assign a player before applying a warning or ban');
