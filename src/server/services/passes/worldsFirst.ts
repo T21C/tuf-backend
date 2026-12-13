@@ -1,4 +1,4 @@
-import {Op, literal, type Transaction} from 'sequelize';
+import {Op, literal, type Transaction, type WhereOptions} from 'sequelize';
 import Pass from '@/models/passes/Pass.js';
 import { logBadgeFailure, signalBadgeDirt, snapshotMissingPasses } from '@/server/services/badges/index.js';
 
@@ -12,7 +12,7 @@ type WorldsFirstFlag = 'isWorldsFirst' | 'isWorldsFirstPP';
  * A ban sets `players.isBanned` before this runs, in the same transaction, so the
  * banned player's clears drop out and the next clear takes the flag.
  */
-export function worldsFirstCandidateWhere(levelId: number, perfect: boolean) {
+export function worldsFirstCandidateWhere(levelId: number, perfect: boolean): WhereOptions {
   return {
     levelId,
     isDeleted: false,
