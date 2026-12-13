@@ -7,7 +7,10 @@ import RuleLocale from '@/models/rules/RuleLocale.js';
 import RulePolicy from '@/models/rules/RulePolicy.js';
 import {CacheInvalidation} from '@/server/middleware/cache.js';
 import {
+  BUILTIN_OTHER_COPY,
+  BUILTIN_OTHER_SLUG,
   DEFAULT_PASS_POLICY,
+  isBuiltinOtherSlug,
   isPunishmentKind,
   isRuleScope,
   isRuleSlug,
@@ -15,6 +18,7 @@ import {
   pickLocale,
   resolvePunishment,
   slugifyRuleName,
+  type BuiltinOtherScope,
   type PassPolicyShape,
   type PunishmentKind,
   type ResolvedPunishment,
@@ -115,8 +119,29 @@ export type PublicRuleCatalog = {
   }>;
 };
 
+function isDuplicateEntry(error: unknown): boolean {
+  const coded = error as {parent?: {code?: string}; original?: {code?: string}};
+  const code = coded.parent?.code || coded.original?.code;
+  return code === 'ER_DUP_ENTRY';
+}
+
 export async function listPublicCatalog(scope: RuleScope, language: string | null): Promise<PublicRuleCatalog> {
-  const groups = (await loadGroups(scope))
+  let loaded = await loadGroups(scope);
+  const otherSlug = BUILTIN_OTHER_SLUG[scope];
+  const otherReady = loaded.some((group) => (
+    group.slug === otherSlug
+    && group.enabled
+    && (group.rules ?? []).some((rule) => rule.slug === otherSlug && rule.enabled)
+  ));
+  if (!otherReady) {
+    try {
+      await ensureBuiltinOtherRule(scope);
+    } catch (error) {
+      if (!isDuplicateEntry(error)) throw error;
+    }
+    loaded = await loadGroups(scope);
+  }
+  const groups = loaded
     .filter((group) => group.enabled)
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
   const policy = scope === 'pass' ? await loadPassPolicy() : null;
@@ -275,9 +300,129 @@ export async function createRuleGroup(input: {
   return group;
 }
 
+const OTHER_STAYS = 'Other stays available so an unlisted reason can still be chosen';
+
+function assertBuiltinOtherGroup(group: RuleGroup, input: Record<string, unknown>) {
+  if (!isBuiltinOtherSlug(group.slug)) return;
+  if (input.enabled === false) throw new RuleCatalogError(400, OTHER_STAYS);
+  const pass = group.slug === BUILTIN_OTHER_SLUG.pass;
+  if ((input.role === 'prose' || input.role === 'offense') && input.role !== (pass ? 'offense' : 'prose')) {
+    throw new RuleCatalogError(400, OTHER_STAYS);
+  }
+  if ('punishmentKind' in input) {
+    const kind = nullableKind(input.punishmentKind);
+    if (pass ? kind !== 'decline_only' : kind != null) {
+      throw new RuleCatalogError(400, 'Other stays a decline with no warning points');
+    }
+  }
+  if ('warningPoints' in input && input.warningPoints != null && input.warningPoints !== '') {
+    throw new RuleCatalogError(400, 'Other stays a decline with no warning points');
+  }
+}
+
+export async function ensureBuiltinOtherRule(scope: BuiltinOtherScope): Promise<number> {
+  const slug = BUILTIN_OTHER_SLUG[scope];
+  const copy = BUILTIN_OTHER_COPY[scope];
+  let changed = false;
+  let group = await RuleGroup.findOne({where: {scope, slug}});
+  if (!group) {
+    const max = await RuleGroup.max('sortOrder', {where: {scope}});
+    group = await RuleGroup.create({
+      scope,
+      slug,
+      sortOrder: Math.max(typeof max === 'number' ? max + 1 : 0, 100),
+      enabled: true,
+      role: copy.role,
+      punishmentKind: copy.punishmentKind,
+      warningPoints: null,
+    });
+    await RuleGroupLocale.create({
+      groupId: group.id,
+      languageCode: 'en',
+      title: copy.title,
+      summary: copy.summary,
+    });
+    changed = true;
+  } else if (
+    !group.enabled
+    || group.role !== copy.role
+    || group.punishmentKind !== copy.punishmentKind
+    || group.warningPoints != null
+  ) {
+    await group.update({
+      enabled: true,
+      role: copy.role,
+      punishmentKind: copy.punishmentKind,
+      warningPoints: null,
+    });
+    changed = true;
+  }
+
+  let rule = await Rule.findOne({where: {slug}});
+  if (!rule) {
+    rule = await Rule.create({
+      groupId: group.id,
+      slug,
+      sortOrder: 0,
+      enabled: true,
+      punishmentKind: null,
+      warningPoints: null,
+    });
+    await RuleLocale.create({
+      ruleId: rule.id,
+      languageCode: 'en',
+      title: copy.title,
+      body: copy.body,
+    });
+    changed = true;
+  } else if (
+    !rule.enabled
+    || rule.groupId !== group.id
+    || rule.punishmentKind != null
+    || rule.warningPoints != null
+  ) {
+    await rule.update({
+      enabled: true,
+      groupId: group.id,
+      punishmentKind: null,
+      warningPoints: null,
+    });
+    changed = true;
+  }
+
+  const groupLocale = await RuleGroupLocale.findOne({where: {groupId: group.id, languageCode: 'en'}});
+  if (!groupLocale) {
+    await RuleGroupLocale.create({
+      groupId: group.id,
+      languageCode: 'en',
+      title: copy.title,
+      summary: copy.summary,
+    });
+    changed = true;
+  }
+  const ruleLocale = await RuleLocale.findOne({where: {ruleId: rule.id, languageCode: 'en'}});
+  if (!ruleLocale) {
+    await RuleLocale.create({
+      ruleId: rule.id,
+      languageCode: 'en',
+      title: copy.title,
+      body: copy.body,
+    });
+    changed = true;
+  }
+  if (changed) await invalidatePublicRules();
+  return rule.id;
+}
+
+export async function ensurePassOtherRuleId(ruleIds: number[]): Promise<number[]> {
+  const id = await ensureBuiltinOtherRule('pass');
+  return ruleIds.includes(id) ? ruleIds : [...ruleIds, id];
+}
+
 export async function updateRuleGroup(id: number, input: Record<string, unknown>) {
   const group = await RuleGroup.findByPk(id);
   if (!group) throw new RuleCatalogError(404, 'Group not found');
+  assertBuiltinOtherGroup(group, input);
   const patch: Record<string, unknown> = {};
   if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
   if (input.role === 'prose' || input.role === 'offense') patch.role = input.role;
@@ -366,6 +511,24 @@ export async function createCatalogRule(input: {
 export async function updateCatalogRule(id: number, input: Record<string, unknown>) {
   const rule = await Rule.findByPk(id);
   if (!rule) throw new RuleCatalogError(404, 'Rule not found');
+  if (isBuiltinOtherSlug(rule.slug)) {
+    if (input.enabled === false) throw new RuleCatalogError(400, OTHER_STAYS);
+    if ('punishmentKind' in input) {
+      const kind = nullableKind(input.punishmentKind);
+      if (kind != null && kind !== 'decline_only') {
+        throw new RuleCatalogError(400, 'Other stays a decline with no warning points');
+      }
+    }
+    if ('warningPoints' in input && input.warningPoints != null && input.warningPoints !== '') {
+      throw new RuleCatalogError(400, 'Other stays a decline with no warning points');
+    }
+    if (input.groupId != null) {
+      const nextGroup = await RuleGroup.findByPk(Number(input.groupId));
+      if (!nextGroup || nextGroup.slug !== rule.slug) {
+        throw new RuleCatalogError(400, 'Other stays in its own group');
+      }
+    }
+  }
   const patch: Record<string, unknown> = {};
   if (typeof input.enabled === 'boolean') patch.enabled = input.enabled;
   if ('punishmentKind' in input) patch.punishmentKind = nullableKind(input.punishmentKind);

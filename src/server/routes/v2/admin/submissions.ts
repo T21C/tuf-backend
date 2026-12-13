@@ -56,6 +56,7 @@ import { SubmissionJobService } from '@/server/services/submissions/SubmissionJo
 import type { SubmissionAction, SubmissionKind } from '@/server/services/submissions/submissionJobTypes.js';
 import { LARGE_TEXT_MAX } from '@/misc/utils/textLimits.js';
 import { optionalReasonFromBody } from '@/server/routes/v2/misc/form/shared/sanitize.js';
+import { ensurePassOtherRuleId } from '@/server/services/rules/ruleCatalogService.js';
 import { assertPassRulesApplicable, RuleActionError } from '@/server/services/rules/ruleEnforcementService.js';
 import { youtubeChannelService } from '@/server/services/accounts/YouTubeChannelService.js';
 import {
@@ -1140,6 +1141,7 @@ router.put(
           note: { type: 'string', maxLength: LARGE_TEXT_MAX },
           ruleIds: { type: 'array', items: { type: 'integer' } },
           playerId: { type: 'integer' },
+          other: { type: 'boolean' },
         },
       },
     },
@@ -1169,8 +1171,11 @@ router.put(
       ? bodyPlayer
       : found.row.assignedPlayerId ?? null;
     const note = optionalReasonFromBody(req.body?.note ? { reason: req.body.note } : req.body);
+    const includeOther = req.body?.other === true;
+    let resolvedRuleIds = ruleIds;
     try {
-      if (ruleIds.length) await assertPassRulesApplicable(ruleIds, playerId);
+      if (includeOther) resolvedRuleIds = await ensurePassOtherRuleId(ruleIds.slice(0, 29));
+      if (resolvedRuleIds.length) await assertPassRulesApplicable(resolvedRuleIds, playerId, note);
     } catch (error) {
       if (error instanceof RuleActionError) return res.status(error.status).json({ error: error.message });
       throw error;
@@ -1184,7 +1189,7 @@ router.put(
         ? new Map([[id, found.row.levelId]])
         : undefined,
       reason: note,
-      ruleIds,
+      ruleIds: resolvedRuleIds,
       playerId,
     });
   },

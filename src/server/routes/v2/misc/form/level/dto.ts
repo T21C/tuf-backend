@@ -38,6 +38,8 @@ export interface LevelFormSanitised {
   evidenceType: 'song' | 'artist';
   /** Staff-assignable tag ids requested for the chart. Empty means none. */
   tagIds: number[];
+  /** Submitter confirmed they followed credited artists' genAI rules. */
+  genAiAcknowledged: boolean;
 }
 
 export interface ParsedLevelForm {
@@ -206,6 +208,7 @@ export function parseAndSanitizeLevelForm(body: Record<string, unknown>): Parsed
 
   const evidenceTypeRaw = typeof body.evidenceType === 'string' ? body.evidenceType : 'song';
   const evidenceType: 'song' | 'artist' = evidenceTypeRaw === 'artist' ? 'artist' : 'song';
+  const genAiAcknowledged = asBool(body.genAiAcknowledged);
 
   const sanitized: LevelFormSanitised = {
     artist,
@@ -226,6 +229,7 @@ export function parseAndSanitizeLevelForm(body: Record<string, unknown>): Parsed
     artistRequests,
     evidenceType,
     tagIds,
+    genAiAcknowledged,
   };
 
   return { sanitized, errors };

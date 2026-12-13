@@ -17,6 +17,10 @@ import { logger } from '../core/LoggerService.js';
 import { permissionFlags } from '@/config/constants.js';
 import { hasFlag } from '@/misc/utils/auth/permissionUtils.js';
 import { isAdminBanActive } from '@/server/services/accounts/playerBanUtils.js';
+import {
+  reassignPlayerWorldsFirstPasses,
+  refreshWorldsFirstSearch,
+} from '@/server/services/accounts/PlayerBanService.js';
 
 const ENABLE_MODIFIERS = env.APRIL_FOOLS === 'true';
 
@@ -306,6 +310,11 @@ export class ModifierService {
       await player.update({
         isBanned: !player.isBanned
       });
+    }
+
+    const shiftedPassIds = await reassignPlayerWorldsFirstPasses(player.id);
+    if (shiftedPassIds.length > 0) {
+      await refreshWorldsFirstSearch(player.id, shiftedPassIds);
     }
   }
 

@@ -14,6 +14,11 @@ import { CacheInvalidation } from '@/server/middleware/cache.js';
 import { CreatorProfileDeletionService } from '@/server/services/accounts/CreatorProfileDeletionService.js';
 import { handleAccountDeletePieces } from '@/server/services/profileCustomization/ProfileCustomizationService.js';
 import { securityNotificationService } from '@/server/services/accounts/SecurityNotificationService.js';
+import {
+  reassignPlayerWorldsFirstPasses,
+  refreshWorldsFirstSearch,
+  reindexPassesForWorldsFirstChange,
+} from '@/server/services/accounts/PlayerBanService.js';
 
 const GRACE_PERIOD_MS = 3 * 24 * 60 * 60 * 1000;
 
@@ -172,9 +177,11 @@ export class AccountDeletionService {
       );
 
       // Ban player immediately so they disappear from leaderboard.
+      let shiftedPassIds: number[] = [];
       const player = await Player.findByPk(user.playerId, { transaction });
       if (player) {
         await player.update({ isBanned: true }, { transaction });
+        shiftedPassIds = await reassignPlayerWorldsFirstPasses(player.id, transaction);
       }
 
       await setUserPermissionAndSave(user, permissionFlags.BANNED, true, transaction);
@@ -192,7 +199,18 @@ export class AccountDeletionService {
         });
       }
 
-      if (playerIdForEs != null) {
+      if (playerIdForEs !== null) {
+        if (shiftedPassIds.length > 0) {
+          try {
+            await refreshWorldsFirstSearch(playerIdForEs, shiftedPassIds);
+          } catch (esErr) {
+            logger.warn('[AccountDeletion] Failed to refresh worlds-first after schedule', {
+              userId,
+              playerId: playerIdForEs,
+              message: esErr instanceof Error ? esErr.message : String(esErr),
+            });
+          }
+        }
         try {
           await ElasticsearchService.getInstance().updatePlayerPasses(playerIdForEs);
         } catch (esErr) {
@@ -252,9 +270,11 @@ export class AccountDeletionService {
         permissionFlags.BANNED,
       );
 
+      let shiftedPassIds: number[] = [];
       const player = await Player.findByPk(user.playerId, { transaction });
       if (player) {
         await player.update({ isBanned: shouldBeBanned }, { transaction });
+        shiftedPassIds = await reassignPlayerWorldsFirstPasses(player.id, transaction);
       }
 
       await user.increment('permissionVersion', { by: 1, transaction });
@@ -272,7 +292,18 @@ export class AccountDeletionService {
         });
       }
 
-      if (playerIdForEs != null) {
+      if (playerIdForEs !== null) {
+        if (shiftedPassIds.length > 0) {
+          try {
+            await refreshWorldsFirstSearch(playerIdForEs, shiftedPassIds);
+          } catch (esErr) {
+            logger.warn('[AccountDeletion] Failed to refresh worlds-first after cancel', {
+              userId,
+              playerId: playerIdForEs,
+              message: esErr instanceof Error ? esErr.message : String(esErr),
+            });
+          }
+        }
         try {
           await ElasticsearchService.getInstance().updatePlayerPasses(playerIdForEs);
         } catch (esErr) {
@@ -336,6 +367,7 @@ export class AccountDeletionService {
 
       let passIdsForSearchIndex: number[] = [];
       let levelIdsAffected: number[] = [];
+      let shiftedPassIds: number[] = [];
       if (playerIdToDelete) {
         const passRows = await Pass.findAll({
           where: { playerId: playerIdToDelete },
@@ -384,8 +416,13 @@ export class AccountDeletionService {
       // Delete user first (users->players FK blocks deleting player while user exists).
       await User.destroy({ where: { id: lockedAgain.id }, transaction });
 
-      // Delete player after user is gone so passes cascade away.
+      // Give up world's firsts before the clears cascade away with the player.
       if (playerIdToDelete) {
+        await Player.update(
+          { isBanned: true },
+          { where: { id: playerIdToDelete }, transaction },
+        );
+        shiftedPassIds = await reassignPlayerWorldsFirstPasses(playerIdToDelete, transaction);
         await Player.destroy({ where: { id: playerIdToDelete }, transaction });
       }
 
@@ -403,6 +440,11 @@ export class AccountDeletionService {
         passIds: passIdsForSearchIndex,
         levelIds: levelIdsAffected,
       });
+
+      const deletedPassIds = new Set(passIdsForSearchIndex);
+      await reindexPassesForWorldsFirstChange(
+        shiftedPassIds.filter((id) => !deletedPassIds.has(id)),
+      );
 
       return true;
     } catch (error) {

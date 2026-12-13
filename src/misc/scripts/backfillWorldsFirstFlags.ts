@@ -1,5 +1,6 @@
 /**
- * Move world's first and world's first PP onto the earliest non-deleted 1.0x clear.
+ * Move world's first and world's first PP onto the earliest non-deleted 1.0x clear
+ * from a player who is not banned.
  *
  * Only levels whose current flag holder is missing a speed or is not exactly 1.0x
  * are touched. A holder that is already 1.0x was the earliest clear overall, so it
@@ -23,7 +24,7 @@ import {getSequelizeForModelGroup} from '@/config/db.js';
 import {initializeAssociations} from '@/models/associations.js';
 import Pass from '@/models/passes/Pass.js';
 import {logger} from '@/server/services/core/LoggerService.js';
-import {updateWorldsFirstFlags} from '@/server/services/passes/worldsFirst.js';
+import {updateWorldsFirstFlags, worldsFirstCandidateWhere} from '@/server/services/passes/worldsFirst.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
 
 initializeAssociations();
@@ -141,12 +142,7 @@ function holderFor(rows: HolderRow[], kind: 'clear' | 'pp'): HolderRow | undefin
 
 async function earliestQualifying(levelId: number, perfect: boolean): Promise<HolderRow | null> {
   const row = await Pass.findOne({
-    where: {
-      levelId,
-      isDeleted: false,
-      speed: WORLDS_FIRST_SPEED,
-      ...(perfect ? {accuracy: 1} : {}),
-    },
+    where: worldsFirstCandidateWhere(levelId, perfect),
     attributes: ['id', 'playerId', 'speed', 'isWorldsFirst', 'isWorldsFirstPP'],
     order: [['vidUploadTime', 'ASC']],
     raw: true,

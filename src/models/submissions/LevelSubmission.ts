@@ -41,6 +41,8 @@ class LevelSubmission extends BaseModel {
   declare artistId: number | null;
   declare songRequestId: number | null;
   declare artistRequestId: number | null;
+  /** Submitter confirmed they followed credited artists' genAI rules. */
+  declare genAiAcknowledged: boolean;
 
   // Virtual fields from associations
   declare creatorRequests?: LevelSubmissionCreatorRequest[];
@@ -209,6 +211,11 @@ LevelSubmission.init(
       },
       onDelete: 'SET NULL',
       onUpdate: 'CASCADE',
+    },
+    genAiAcknowledged: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
     },
   },
   {

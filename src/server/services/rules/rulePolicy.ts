@@ -46,6 +46,46 @@ export type ThresholdDecision =
   | {type: 'start'; step: number; months: number | null}
   | {type: 'queue'; step: number; months: number | null};
 
+/** Staff escape hatch so a decline can name a case the listed rules do not cover. */
+export const BUILTIN_OTHER_SLUG = {
+  pass: 'pass-other',
+  level: 'level-other',
+} as const;
+
+export type BuiltinOtherScope = keyof typeof BUILTIN_OTHER_SLUG;
+
+export const BUILTIN_OTHER_COPY: Record<BuiltinOtherScope, {
+  role: 'offense' | 'prose';
+  punishmentKind: PunishmentKind | null;
+  title: string;
+  summary: string;
+  body: string;
+}> = {
+  pass: {
+    role: 'offense',
+    punishmentKind: 'decline_only',
+    title: 'Other',
+    summary: 'A reason that is not listed',
+    body: 'Use this when the clear should be declined for a reason that is not listed. Explain that reason in the note.',
+  },
+  level: {
+    role: 'prose',
+    punishmentKind: null,
+    title: 'Other',
+    summary: 'A reason that is not listed',
+    body: 'Use this when the chart should be declined for a reason that is not listed. Explain that reason in the note.',
+  },
+};
+
+export function isBuiltinOtherSlug(slug: string): boolean {
+  return slug === BUILTIN_OTHER_SLUG.pass || slug === BUILTIN_OTHER_SLUG.level;
+}
+
+export function otherReasonNeedsExplanation(slugs: readonly string[], note: string | null | undefined): boolean {
+  if (!slugs.some((slug) => isBuiltinOtherSlug(slug))) return false;
+  return !String(note ?? '').trim();
+}
+
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export function isRuleScope(value: unknown): value is RuleScope {

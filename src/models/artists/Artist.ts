@@ -1,16 +1,22 @@
 import {Model, DataTypes, Optional} from 'sequelize';
 import { getSequelizeForModelGroup } from '@/config/db.js';
 import {
+  ARTIST_GEN_AI_STANCES,
   ARTIST_VERIFICATION_STATES,
+  type ArtistGenAiStance,
   type ArtistVerificationState,
 } from '@/models/verificationStates.js';
 
 export {
+  ARTIST_GEN_AI_STANCES,
   ARTIST_VERIFICATION_STATES,
+  isArtistGenAiStance,
   isArtistVerificationState,
+  isRestrictingArtistGenAiStance,
+  parseArtistGenAiStance,
   parseArtistVerificationState,
 } from '@/models/verificationStates.js';
-export type { ArtistVerificationState } from '@/models/verificationStates.js';
+export type { ArtistGenAiStance, ArtistVerificationState } from '@/models/verificationStates.js';
 
 const sequelize = getSequelizeForModelGroup('levels');
 
@@ -20,12 +26,16 @@ type ArtistAttributes = {
   avatarUrl: string | null;
   verificationState: ArtistVerificationState;
   tufVerified: boolean;
+  genAiStance: ArtistGenAiStance;
   extraInfo: string | null;
   createdAt: Date;
   updatedAt: Date;
 };
 
-type ArtistCreationAttributes = Optional<ArtistAttributes, 'id' | 'tufVerified' | 'createdAt' | 'updatedAt'>;
+type ArtistCreationAttributes = Optional<
+  ArtistAttributes,
+  'id' | 'tufVerified' | 'genAiStance' | 'createdAt' | 'updatedAt'
+>;
 
 class Artist extends Model<ArtistAttributes, ArtistCreationAttributes> {
   declare id: number;
@@ -33,6 +43,7 @@ class Artist extends Model<ArtistAttributes, ArtistCreationAttributes> {
   declare avatarUrl: string | null;
   declare verificationState: ArtistAttributes['verificationState'];
   declare tufVerified: boolean;
+  declare genAiStance: ArtistAttributes['genAiStance'];
   declare extraInfo: string | null;
   declare createdAt: Date;
   declare updatedAt: Date;
@@ -71,6 +82,11 @@ Artist.init(
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: false,
+    },
+    genAiStance: {
+      type: DataTypes.ENUM(...ARTIST_GEN_AI_STANCES),
+      allowNull: false,
+      defaultValue: 'none',
     },
     extraInfo: {
       type: DataTypes.TEXT,

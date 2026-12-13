@@ -451,7 +451,7 @@ router.get(
             {
               model: Artist,
               as: 'artists',
-              attributes: ['id', 'name', 'avatarUrl']
+              attributes: ['id', 'name', 'avatarUrl', 'genAiStance']
             }
           ],
           required: false

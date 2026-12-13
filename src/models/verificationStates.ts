@@ -67,3 +67,25 @@ export function parseBooleanFlag(value: unknown): boolean | null {
 export function parseTufVerifiedFlag(value: unknown): boolean | null {
   return parseBooleanFlag(value);
 }
+
+/** ENUM order must match the artists.genAiStance MySQL column. */
+export const ARTIST_GEN_AI_STANCES = ['none', 'conditional', 'declined'] as const;
+
+export type ArtistGenAiStance = (typeof ARTIST_GEN_AI_STANCES)[number];
+
+const ARTIST_GEN_AI_STANCE_SET: ReadonlySet<string> = new Set(ARTIST_GEN_AI_STANCES);
+
+export function isArtistGenAiStance(value: unknown): value is ArtistGenAiStance {
+  return typeof value === 'string' && ARTIST_GEN_AI_STANCE_SET.has(value);
+}
+
+export function parseArtistGenAiStance(value: unknown): ArtistGenAiStance | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return isArtistGenAiStance(trimmed) ? trimmed : null;
+}
+
+/** Conditional and declined stances require a creator confirmation on level submit. */
+export function isRestrictingArtistGenAiStance(value: unknown): boolean {
+  return value === 'conditional' || value === 'declined';
+}
