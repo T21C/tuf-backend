@@ -19,9 +19,15 @@ function has(user: PermissionCarrier, permission: bigint): boolean {
   return (flags & permission) === permission;
 }
 
-/** Head curator and super admin may post curation announcements. */
+/**
+ * Head curator and super admin may post curation announcements.
+ * A rating manager (RATER) cannot, even with the head-curator bit.
+ * Super admin stays the only role that covers both domains.
+ */
 export function canAnnounceCurations(user: PermissionCarrier): boolean {
-  return has(user, permissionFlags.HEAD_CURATOR) || has(user, permissionFlags.SUPER_ADMIN);
+  if (has(user, permissionFlags.SUPER_ADMIN)) return true;
+  if (has(user, permissionFlags.RATER)) return false;
+  return has(user, permissionFlags.HEAD_CURATOR);
 }
 
 /**

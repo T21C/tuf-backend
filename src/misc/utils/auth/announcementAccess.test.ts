@@ -14,6 +14,16 @@ test('only head curators and super admins can announce curations', () => {
   assert.equal(canAnnounceCurations(superAdmin), true);
   assert.equal(canAnnounceCurations(rater), false);
   assert.equal(canAnnounceCurations(null), false);
+  assert.equal(
+    canAnnounceCurations({permissionFlags: permissionFlags.HEAD_CURATOR | permissionFlags.RATER}),
+    false,
+  );
+  assert.equal(
+    canAnnounceCurations({
+      permissionFlags: permissionFlags.HEAD_CURATOR | permissionFlags.RATER | permissionFlags.SUPER_ADMIN,
+    }),
+    true,
+  );
 });
 
 test('head curators can open only curation announcement kinds', () => {

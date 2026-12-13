@@ -1,38 +1,25 @@
 import client, { levelIndexName } from '@/config/elasticsearch.js';
 import { logger } from '@/server/services/core/LoggerService.js';
 import { convertFromPUA, decodePuaTextOrNull } from '@/misc/utils/data/searchHelpers.js';
-import { sortLevelCredits, cdnRecognitionPrefixes } from '@/misc/utils/Utility.js';
+import { sortLevelCredits } from '@/misc/utils/Utility.js';
 import type { FacetQueryV1 } from '@/misc/utils/search/facetQuery.js';
-import { buildFacetDomainClause, combineFacetClauses } from '@/misc/utils/search/facetQuery.js';
 import {
   getDifficultyBaseScoreByDiffId,
   getDifficultySortOrderByDiffId,
-  resolveCurationTypes,
-  resolveDifficultyRange,
-  resolveSpecialDifficulties,
-  resolveTags,
 } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/filterResolvers.js';
 import { buildPrimaryDifficultySortScript } from '@/server/services/elasticsearch/search/tools/primaryDifficultySort.js';
 import {
   normalizeLevelSearchQuery,
   parseSearchQueryWithPUA,
 } from '@/server/services/elasticsearch/search/tools/parseSearch.js';
-import { buildAvailableDlHideClause, buildAvailableDlOnlyClause } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/esQueryLevelFilters.js';
 import {
   boolMust,
-  boolMustNot,
-  boolShould,
-  boolShouldOnly,
-  nestedQuery,
-  rangeGt,
   termField,
-  termsField,
   idsQuery,
 } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/esQueryPrimitives.js';
-import { curationQueueMustClauses } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/curationQueueEsQuery.js';
-import { parseCurationFlow } from '@/misc/utils/data/curationFlow.js';
+import type { LevelQueueSort, RatingQueueOrder } from '@/misc/utils/data/ratingQueueSort.js';
 import { buildFieldSearchQuery } from '@/server/services/elasticsearch/search/levels/levelFieldQuery.js';
-import { specLevelCreditsByCreatorId } from '@/server/services/elasticsearch/search/tools/esQueryBuilder/esQuerySpecs.js';
+import { buildLevelSearchFilters } from '@/server/services/elasticsearch/search/levels/levelSearchFilters.js';
 import { searchElasticPage } from '@/server/services/elasticsearch/search/tools/deepSearchPage.js';
 import {
   getSeededRandomSortOptions,
@@ -45,7 +32,6 @@ import { Op } from 'sequelize';
 
 export async function searchLevels(query: string, filters: any = {}, isSuperAdmin = false): Promise<{ hits: any[], total: number }> {
   try {
-    const must: any[] = [];
     const should: any[] = [];
 
     if (query) {
@@ -73,185 +59,10 @@ export async function searchLevels(query: string, filters: any = {}, isSuperAdmi
       }
     }
 
-    // Handle filters
-    if (!filters.deletedFilter || filters.deletedFilter === 'hide') {
-      must.push(termField('isDeleted', false));
-    } else if (filters.deletedFilter === 'only' && isSuperAdmin) {
-      must.push(
-        boolShouldOnly([termField('isDeleted', true), termField('isHidden', true)]),
-      );
-    } else if (!isSuperAdmin) {
-      must.push(termField('isDeleted', false));
-    }
-
-    if (filters.clearedFilter === 'hide') {
-      must.push(termField('clears', 0));
-    } else if (filters.clearedFilter === 'only') {
-      must.push(rangeGt('clears', 0));
-    }
-
-    if (filters.availableDlFilter === 'only') {
-      must.push(buildAvailableDlOnlyClause(cdnRecognitionPrefixes()));
-    } else if (filters.availableDlFilter === 'hide') {
-      must.push(buildAvailableDlHideClause(cdnRecognitionPrefixes()));
-    }
-
-    const facetQueryV1 = filters.facetQueryV1 as FacetQueryV1 | undefined;
-    const hasFacetQuery =
-      facetQueryV1 && (facetQueryV1.tags !== undefined || facetQueryV1.curationTypes !== undefined);
-
-    // Handle curated types filter: isCurated only/hide
-    if (filters.curatedTypesFilter === 'only') {
-      must.push(termField('isCurated', true));
-    } else if (filters.curatedTypesFilter === 'hide') {
-      must.push(termField('isCurated', false));
-    } else if (
-      !hasFacetQuery &&
-      filters.curatedTypesFilter &&
-      filters.curatedTypesFilter !== 'show'
-    ) {
-      // Legacy: specific curation type names (comma-separated)
-      const curationTypeNames = filters.curatedTypesFilter.split(',').map((name: string) => name.trim());
-      if (curationTypeNames.length > 0) {
-        const curationTypeIds = await resolveCurationTypes(curationTypeNames);
-        if (curationTypeIds.length > 0) {
-          must.push(
-            nestedQuery(
-              'curations',
-              boolShould(1, curationTypeIds.map((typeId) => termField('curations.typeIds', typeId))),
-            ),
-          );
-        }
-      }
-    }
-
-    // Tags + curation type lists: facet query v1 or legacy
-    if (hasFacetQuery && facetQueryV1) {
-      const tagClause = facetQueryV1.tags
-        ? buildFacetDomainClause(facetQueryV1.tags, 'tags', 'tags.id')
-        : null;
-      const curationClause = facetQueryV1.curationTypes
-        ? buildFacetDomainClause(facetQueryV1.curationTypes, 'curations', 'curations.typeIds')
-        : null;
-      const combined = combineFacetClauses(tagClause, curationClause, facetQueryV1.combine);
-      if (combined) {
-        must.push(combined);
-      }
-    } else if (filters.tagGroups && Object.keys(filters.tagGroups).length > 0) {
-      // Legacy: grouped tags — OR within groups, AND between groups
-      const tagGroups = filters.tagGroups as { [groupKey: string]: number[] };
-      const groupQueries = Object.values(tagGroups).map((tagIds: number[]) => {
-        if (tagIds.length === 1) {
-          return nestedQuery('tags', termField('tags.id', tagIds[0]));
-        }
-
-        return nestedQuery(
-          'tags',
-          boolShould(1, tagIds.map((tagId) => termField('tags.id', tagId))),
-        );
-      });
-
-      must.push(boolMust(groupQueries));
-    } else if (filters.tagsFilter && filters.tagsFilter !== 'show') {
-      // Legacy: comma-separated tag names — ALL selected tags (AND)
-      const tagNames = filters.tagsFilter.split(',').map((name: string) => name.trim());
-      if (tagNames.length > 0) {
-        const tagIds = await resolveTags(tagNames);
-        if (tagIds.length > 0) {
-          const tagQueries = tagIds.map((tagId) => nestedQuery('tags', termField('tags.id', tagId)));
-
-          must.push(boolMust(tagQueries));
-        }
-      }
-    }
-
-    // Handle songId filter
-    if (filters.songId) {
-      const songIdValue = parseInt(filters.songId);
-      if (!isNaN(songIdValue) && songIdValue > 0) {
-        must.push(termField('songId', songIdValue));
-      }
-    }
-
-    // Public, unconditional creator filter (used by the creator profile page).
-    // Distinct from `creatorId` below (which is bound to the logged-in user's
-    // creator and tangled into delete/hidden-visibility rules) so this one is safe
-    // to expose without leaking the visibility branches.
-    // Charter/vfxer only — special thanks is not a contribution for list/search.
-    if (filters.byCreatorId) {
-      const byCreatorIdValue = parseInt(filters.byCreatorId);
-      if (!isNaN(byCreatorIdValue) && byCreatorIdValue > 0) {
-        must.push(specLevelCreditsByCreatorId(byCreatorIdValue));
-        // The base `isDeleted/isHidden` rules above already hide non-public levels for
-        // anonymous callers, so no additional visibility tweaks needed here.
-      }
-    }
-
-    if (filters.creatorId && !isSuperAdmin) {
-      const creatorNested = specLevelCreditsByCreatorId(filters.creatorId);
-      if (filters.deletedFilter === 'show') {
-        should.push(boolShould(1, [creatorNested, termField('isHidden', false)]));
-      } else if (filters.deletedFilter === 'only') {
-        should.push(boolMust([creatorNested, termField('isHidden', true)]));
-      } else {
-        must.push(termField('isHidden', false));
-      }
-    } else if (isSuperAdmin) {
-      if (filters.deletedFilter === 'hide') {
-        must.push(termField('isHidden', false));
-      }
-    } else {
-      must.push(termField('isHidden', false));
-    }
-
-    // Handle liked levels filter (document _id matches stringified level id)
-    if (filters.likedLevelIds?.length > 0) {
-      must.push(idsQuery(filters.likedLevelIds));
-    }
-
-    // Rating queue: Level.toRate (do not use indexed `rating` — that is confirmed-only).
-    // show/hide/only is super-admin only; a boolean `toRate` still means "only".
-    const toRateFilter = filters.toRateFilter;
-    if (isSuperAdmin && toRateFilter === 'only') {
-      must.push(termField('toRate', true));
-    } else if (isSuperAdmin && toRateFilter === 'hide') {
-      must.push(boolMustNot([termField('toRate', true)]));
-    } else if (filters.toRate === true || filters.toRate === 'true') {
-      must.push(termField('toRate', true));
-    }
-
-    if (filters.toCuration === true || filters.toCuration === 'true') {
-      must.push(termField('toCuration', true));
-    }
-    const curationFlow = parseCurationFlow(filters.curationFlow);
-    if (curationFlow) {
-      must.push(termField('curationFlow', curationFlow));
-    }
-
-    // Handle difficulty filters
-    if (filters.pguRange || filters.specialDifficulties) {
-      const difficultyConditions = [];
-
-      // Resolve PGU range to IDs
-      if (filters.pguRange) {
-        const { from, to } = filters.pguRange;
-        const pguIds = await resolveDifficultyRange(from, to);
-        if (pguIds.length > 0) {
-          difficultyConditions.push(termsField('diffId', pguIds));
-        }
-      }
-
-      // Resolve special difficulties to IDs
-      if (filters.specialDifficulties?.length > 0) {
-        const specialIds = await resolveSpecialDifficulties(filters.specialDifficulties);
-        if (specialIds.length > 0) {
-          difficultyConditions.push(termsField('diffId', specialIds));
-        }
-      }
-
-      if (difficultyConditions.length > 0) {
-        must.push(boolShould(1, difficultyConditions));
-      }
+    const levelFilters = await buildLevelSearchFilters(filters, isSuperAdmin);
+    const must = levelFilters.must;
+    if (levelFilters.should.length > 0) {
+      should.push(...levelFilters.should);
     }
 
     let searchQuery: any = {
@@ -409,28 +220,51 @@ export async function searchLevelIdsInSet(
   }
 }
 
+export type QueueLevelListFilters = {
+  excludeAliases?: boolean | string;
+  flow?: string | null;
+  clearedFilter?: string;
+  availableDlFilter?: string;
+  pguRange?: { from?: string; to?: string };
+  specialDifficulties?: string[];
+  facetQueryV1?: FacetQueryV1 | null;
+};
+
+function queueListFiltersActive(filters: QueueLevelListFilters): boolean {
+  return Boolean(
+    filters.pguRange
+    || (filters.specialDifficulties && filters.specialDifficulties.length > 0)
+    || (filters.clearedFilter && filters.clearedFilter !== 'show')
+    || (filters.availableDlFilter && filters.availableDlFilter !== 'show')
+    || filters.facetQueryV1,
+  );
+}
+
 /**
- * Resolve level IDs matching text search inside the curation rating queue.
- * Filters on indexed `toCuration` (and optional `curationFlow`) instead of
- * preloading every pending MySQL id into an `ids` query.
+ * Level-list field search plus level filter clauses, restricted to a queue.
+ * An empty query with no list filters matches nothing.
  */
-export async function searchCurationQueueLevelIds(
+async function searchIndexedQueueLevelIds(
   query: string,
-  filters: { excludeAliases?: boolean | string; flow?: string | null } = {},
+  baseFilters: any,
+  listFilters: QueueLevelListFilters,
+  logLabel: string,
 ): Promise<number[]> {
-  const normalized = normalizeLevelSearchQuery(query);
-  if (!normalized.ok || !normalized.query) {
+  const trimmed = (query || '').trim();
+  let q = '';
+  if (trimmed) {
+    const normalized = normalizeLevelSearchQuery(trimmed);
+    if (!normalized.ok) return [];
+    q = normalized.query.length > 255 ? normalized.query.substring(0, 255) : normalized.query;
+  }
+  if (!q && !queueListFiltersActive(listFilters)) {
     return [];
   }
 
-  let q = normalized.query;
-  if (q.length > 255) {
-    q = q.substring(0, 255);
-  }
-
-  const excludeAliases = filters.excludeAliases === true || filters.excludeAliases === 'true';
-  const should = levelTextShouldClauses(q, excludeAliases);
-  if (should.length === 0) {
+  const { must } = await buildLevelSearchFilters({ ...baseFilters, ...listFilters }, false);
+  const excludeAliases = listFilters.excludeAliases === true || listFilters.excludeAliases === 'true';
+  const should = q ? levelTextShouldClauses(q, excludeAliases) : [];
+  if (q && should.length === 0) {
     return [];
   }
 
@@ -439,9 +273,8 @@ export async function searchCurationQueueLevelIds(
       index: levelIndexName,
       query: {
         bool: {
-          must: curationQueueMustClauses({flow: filters.flow}),
-          should,
-          minimum_should_match: 1,
+          must,
+          ...(should.length > 0 && { should, minimum_should_match: 1 }),
         },
       },
       from: 0,
@@ -454,9 +287,35 @@ export async function searchCurationQueueLevelIds(
       .map((hit) => parseInt(String(hit._id), 10))
       .filter((id) => Number.isFinite(id) && id > 0);
   } catch (error) {
-    logger.error('Error in searchCurationQueueLevelIds:', error);
+    logger.error(`Error in ${logLabel}:`, error);
     throw error;
   }
+}
+
+/** Text search and level-list filters inside the curation rating queue. */
+export async function searchCurationQueueLevelIds(
+  query: string,
+  filters: QueueLevelListFilters = {},
+): Promise<number[]> {
+  return searchIndexedQueueLevelIds(
+    query,
+    { deletedFilter: 'hide', toCuration: true, curationFlow: filters.flow },
+    filters,
+    'searchCurationQueueLevelIds',
+  );
+}
+
+/** Text search and level-list filters inside the difficulty rating queue. */
+export async function searchRatingQueueLevelIds(
+  query: string,
+  filters: QueueLevelListFilters = {},
+): Promise<number[]> {
+  return searchIndexedQueueLevelIds(
+    query,
+    { deletedFilter: 'hide', toRate: true },
+    filters,
+    'searchRatingQueueLevelIds',
+  );
 }
 
 export function convertLevelSearchHit(source: Record<string, any>, diffs: Difficulty[]): any {
@@ -676,6 +535,68 @@ async function getLevelSortOptions(sort?: string): Promise<any[]> {
       return getSeededRandomSortOptions(direction);
     default:
       return [{ id: 'desc' }];
+  }
+}
+
+/**
+ * Order level ids with the same sort scripts as the public level list.
+ * Ids missing from the index are appended after the Elasticsearch order.
+ * `seed` is set for RANDOM (generated when the caller did not send one).
+ */
+export async function orderLevelIds(
+  levelIds: number[],
+  sortKey: LevelQueueSort,
+  order: RatingQueueOrder,
+  seed?: number | null,
+): Promise<{ ids: number[]; seed?: number }> {
+  const unique = [...new Set(levelIds)].filter((id) => id != null && id > 0);
+  if (sortKey === 'RANDOM' && unique.length === 0) {
+    return { ids: [], seed: resolveSearchSeed(seed) };
+  }
+  if (unique.length === 0) {
+    return { ids: [] };
+  }
+
+  const capped = unique.slice(0, LEVEL_ID_FILTER_CAP);
+  const overflow = unique.slice(LEVEL_ID_FILTER_CAP);
+  const sort = await getLevelSortOptions(`${sortKey}_${order}`);
+  let resolvedSeed: number | undefined;
+  let query: any = {
+    bool: {
+      filter: [idsQuery(capped)],
+    },
+  };
+  if (sortKey === 'RANDOM') {
+    resolvedSeed = resolveSearchSeed(seed);
+    query = wrapQueryWithSeededRandom(query, resolvedSeed);
+  }
+
+  try {
+    const response = await client.search({
+      index: levelIndexName,
+      query,
+      sort,
+      size: capped.length,
+      _source: false,
+      track_total_hits: false,
+    });
+
+    const ordered: number[] = [];
+    const seen = new Set<number>();
+    for (const hit of response.hits.hits) {
+      const id = parseInt(String(hit._id), 10);
+      if (!Number.isFinite(id) || id <= 0 || seen.has(id)) continue;
+      seen.add(id);
+      ordered.push(id);
+    }
+    for (const id of capped) {
+      if (!seen.has(id)) ordered.push(id);
+    }
+    ordered.push(...overflow);
+    return { ids: ordered, seed: resolvedSeed };
+  } catch (error) {
+    logger.error('Error in orderLevelIds:', error);
+    throw error;
   }
 }
 

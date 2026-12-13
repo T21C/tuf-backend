@@ -8,7 +8,7 @@ import { AuditLogService } from '@/server/services/core/AuditLogService.js';
 import PlayerStats from '@/models/players/PlayerStats.js';
 import Difficulty from '@/models/levels/Difficulty.js';
 import { permissionFlags } from '@/config/constants.js';
-import { allowsTranslatorStaffRead, canReviewSubmissions, hasAnyFlag, hasFlag } from '@/misc/utils/auth/permissionUtils.js';
+import { allowsTranslatorStaffRead, canCurate, canModerateCuration, canReviewSubmissions, hasFlag, isRatingManager } from '@/misc/utils/auth/permissionUtils.js';
 import { canUseStellarProfileCustomization } from '@/misc/utils/subscriptions/tufStellarSubscription.js';
 import {
   createFailureAwareRateLimit,
@@ -350,7 +350,7 @@ export const Auth = {
     chainMiddleware(
       baseAuth,
       requirePermission(
-        (user) => hasAnyFlag(user, [permissionFlags.HEAD_CURATOR, permissionFlags.SUPER_ADMIN]),
+        (user) => canModerateCuration(user),
         'Head curator access required',
         {allowTranslatorRead: true},
       ),
@@ -365,11 +365,7 @@ export const Auth = {
     chainMiddleware(
       baseAuth,
       requirePermission(
-        (user) => hasAnyFlag(user, [
-          permissionFlags.CURATOR,
-          permissionFlags.HEAD_CURATOR,
-          permissionFlags.SUPER_ADMIN
-        ]),
+        (user) => canCurate(user),
         'Curator access required',
         {allowTranslatorRead: true},
       ),
@@ -382,10 +378,7 @@ export const Auth = {
     chainMiddleware(
       baseAuth,
       requirePermission(
-        (user) => hasAnyFlag(user, [
-          permissionFlags.RATER,
-          permissionFlags.SUPER_ADMIN
-        ]),
+        (user) => isRatingManager(user),
         'Rater access required',
         {allowTranslatorRead: true},
       ),
@@ -434,7 +427,7 @@ export const Auth = {
       baseAuth,
       requirePermission(
         (user) =>
-          hasFlag(user, permissionFlags.RATER) || canReviewSubmissions(user),
+          isRatingManager(user) || canReviewSubmissions(user),
         'Rater or submission reviewer access required',
         {allowTranslatorRead: true},
       ),

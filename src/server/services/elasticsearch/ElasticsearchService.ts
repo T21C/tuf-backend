@@ -531,7 +531,7 @@ class ElasticsearchService {
 
   /**
    * Reindex a specific set of players in bulk. Recomputes their stats via
-   * PlayerScoreService (ranked drops reclears; general includes them),
+   * PlayerScoreService (ranked drops reclears; general and total do not),
    * rebuilds documents, and writes them to the players index.
    */
   public async reindexPlayers(playerIds: number[]): Promise<void> {

@@ -151,7 +151,7 @@ router.get(
     operationId: 'getLevelLinks',
     summary: 'Get linked levels',
     description:
-      'Returns the group of levels manually linked as minor variants of this chart. Empty if ungrouped.',
+      'Returns the group of levels manually linked as minor variants of this chart. Super admin also sees singleton groups. Empty if ungrouped.',
     tags: ['Levels'],
     security: ['bearerAuth'],
     params: {id: idParamSpec},
@@ -240,7 +240,7 @@ router.delete(
     operationId: 'deleteLevelLinkMember',
     summary: 'Unlink a level from a group',
     description:
-      'Remove a member from this level\'s link group. Dissolves the group when fewer than two members remain.',
+      'Remove a member from this level\'s link group. Keeps a singleton when it still has Chart/VFX/Ranked set; dissolves vacant groups.',
     tags: ['Levels'],
     security: ['bearerAuth'],
     params: {
@@ -280,7 +280,7 @@ router.patch(
     operationId: 'patchLevelLinkMember',
     summary: 'Update a linked level\'s Chart/VFX/Ranked subgroups',
     description:
-      'Set chartSubgroup, vfxSubgroup, and/or scoreSubgroup (null = none, or 1…member count) on a member of this level\'s link group. Super admin only.',
+      'Set chartSubgroup, vfxSubgroup, and/or scoreSubgroup (null = none, or 1…max(1, member count)). Creates a singleton group when this level is ungrouped. Super admin only.',
     tags: ['Levels'],
     security: ['bearerAuth'],
     params: {

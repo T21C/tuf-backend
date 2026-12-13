@@ -1,13 +1,24 @@
 import {parseCurationFlow, type CurationFlowId} from './curationFlow.js';
+import {
+  parseRatingQueueLevelFilters,
+  type RatingQueueLevelFilters,
+} from './ratingQueueLevelFilters.js';
+import {
+  parseRatingQueueOrder,
+  parseRatingQueueSeed,
+  parseRatingQueueSort,
+  type RatingQueueOrder,
+  type RatingQueueSort,
+} from './ratingQueueSort.js';
 
 export const CURATION_RATING_LIST_PAGE_SIZE = 30;
 
-export type CurationRatingListSort = 'id' | 'ratings' | 'updatedAt' | 'createdAt';
-export type CurationRatingListOrder = 'ASC' | 'DESC';
+export type CurationRatingListSort = RatingQueueSort;
+export type CurationRatingListOrder = RatingQueueOrder;
 export type ShowHideOnly = 'show' | 'hide' | 'only';
 export type CurationVoteFilter = 'include' | 'exclude' | 'only';
 
-export interface CurationRatingListQuery {
+export interface CurationRatingListQuery extends RatingQueueLevelFilters {
   offset: number;
   limit: number;
   query: string;
@@ -19,16 +30,16 @@ export interface CurationRatingListQuery {
   flows: CurationFlowId[] | null;
   vote: CurationVoteFilter;
   userId: string | null;
+  /** Client seed for RANDOM. Null lets the server generate one. */
+  seed: number | null;
 }
 
 function parseSort(value: unknown): CurationRatingListSort {
-  const text = String(value || '').trim();
-  if (text === 'id' || text === 'updatedAt' || text === 'createdAt' || text === 'ratings') return text;
-  return 'ratings';
+  return parseRatingQueueSort(value, 'ratings');
 }
 
 function parseOrder(value: unknown): CurationRatingListOrder {
-  return String(value || '').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+  return parseRatingQueueOrder(value);
 }
 
 function parseMyRated(value: unknown): ShowHideOnly {
@@ -70,5 +81,7 @@ export function parseCurationRatingListQuery(
     flows: null,
     vote: parseVoteFilter(query.vote),
     userId,
+    seed: parseRatingQueueSeed(query.seed),
+    ...parseRatingQueueLevelFilters(query),
   };
 }

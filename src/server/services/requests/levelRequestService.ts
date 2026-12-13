@@ -18,7 +18,7 @@ import Player from '@/models/players/Player.js';
 import Pass from '@/models/passes/Pass.js';
 import {permissionFlags} from '@/config/constants.js';
 import {logger} from '@/server/services/core/LoggerService.js';
-import {hasFlag} from '@/misc/utils/auth/permissionUtils.js';
+import {canCurate, hasFlag, isRatingManager} from '@/misc/utils/auth/permissionUtils.js';
 import {safeTransactionRollback, sanitizeTextInput} from '@/misc/utils/Utility.js';
 import cdnServiceInstance, {CdnError} from '@/server/services/core/CdnService.js';
 import {cleanUpCdnFile} from '@/server/routes/v2/misc/form/shared/cdnCleanup.js';
@@ -155,19 +155,15 @@ function viewerFlags(user: Viewer | null | undefined): bigint {
 export function canViewRequestType(user: Viewer | null | undefined, type: LevelRequestType): boolean {
   if (!user) return false;
   if (hasFlag(viewerFlags(user), permissionFlags.SUPER_ADMIN)) return true;
-  if (type === 'rerate') return hasFlag(viewerFlags(user), permissionFlags.RATER);
-  if (type === 'curation' || type === 'curation_rerate') {
-    return hasFlag(viewerFlags(user), permissionFlags.CURATOR) || hasFlag(viewerFlags(user), permissionFlags.HEAD_CURATOR);
-  }
+  if (type === 'rerate') return isRatingManager(viewerFlags(user));
+  if (type === 'curation' || type === 'curation_rerate') return canCurate(viewerFlags(user));
   return false;
 }
 
 export function canManageRequestType(user: Viewer | null | undefined, type: LevelRequestType): boolean {
   if (!user) return false;
   if (hasFlag(viewerFlags(user), permissionFlags.SUPER_ADMIN)) return true;
-  if (type === 'curation' || type === 'curation_rerate') {
-    return hasFlag(viewerFlags(user), permissionFlags.CURATOR) || hasFlag(viewerFlags(user), permissionFlags.HEAD_CURATOR);
-  }
+  if (type === 'curation' || type === 'curation_rerate') return canCurate(viewerFlags(user));
   return false;
 }
 

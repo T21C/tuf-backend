@@ -7,7 +7,7 @@ import Player from '@/models/players/Player.js';
 import {fetchDiscordUserInfo} from '@/misc/utils/auth/discord.js';
 import {Op} from 'sequelize';
 import { logger } from '@/server/services/core/LoggerService.js';
-import { hasFlag, setUserPermissionAndSave, wherehasFlag, type PermissionInput } from '@/misc/utils/auth/permissionUtils.js';
+import { flagsAfterRoleGrant, hasFlag, savePermissionFlags, setUserPermissionAndSave, wherehasFlag, type PermissionInput } from '@/misc/utils/auth/permissionUtils.js';
 import { permissionFlags } from '@/config/constants.js';
 import { CacheInvalidation } from '@/server/middleware/cache.js';
 import { isValidUsername, normalizeUsername } from '@/misc/utils/auth/username.js';
@@ -289,7 +289,7 @@ router.post(
       }
 
       const targetFlag = STAFF_ROLE_FLAGS[role];
-      await setUserPermissionAndSave(userToUpdate, targetFlag, true);
+      await savePermissionFlags(userToUpdate, flagsAfterRoleGrant(userToUpdate, targetFlag));
 
       // Invalidate user-specific cache
       await CacheInvalidation.invalidateUser(userToUpdate.id);

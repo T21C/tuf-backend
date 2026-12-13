@@ -21,7 +21,7 @@ import {
 import { isWeeklyLevelPublic } from '@/server/services/curations/weeklyLevelVisibility.js';
 import ElasticsearchService from '@/server/services/elasticsearch/ElasticsearchService.js';
 import sequelize from '@/config/db.js';
-import { hasAnyFlag } from '@/misc/utils/auth/permissionUtils.js';
+import { canCurate, canModerateCuration, hasAnyFlag, hasFlag } from '@/misc/utils/auth/permissionUtils.js';
 import { permissionFlags, curationTypeAbilities } from '@/config/constants.js';
 import { canAssignCurationType, hasAbility } from '@/misc/utils/data/curationTypeUtils.js';
 import {
@@ -52,27 +52,25 @@ const router: Router = Router();
 
 const elasticsearchService = ElasticsearchService.getInstance();
 
-const CURATION_MANAGER_FLAGS = [
-  permissionFlags.SUPER_ADMIN,
-  permissionFlags.HEAD_CURATOR,
-  permissionFlags.CURATOR,
-];
-
 function userCanManageCurations(user: Request['user']): boolean {
-  return hasAnyFlag(user, CURATION_MANAGER_FLAGS);
+  return canCurate(user);
 }
 
 // Middleware to verify curation management permissions
 const requireCurationPermission = (req: Request, res: Response, next: NextFunction) => {
   const { id } = req.params;
 
+  if (!canCurate(req.user)) {
+    return res.status(403).json({error: 'You do not have permission to manage curations'});
+  }
+
   // Super admins and head curators can manage all curations
-  if (hasAnyFlag(req.user, [permissionFlags.SUPER_ADMIN, permissionFlags.HEAD_CURATOR])) {
+  if (canModerateCuration(req.user)) {
     return next();
   }
 
   // Regular curators need to check if they can assign the curation type
-  if (hasAnyFlag(req.user, [permissionFlags.CURATOR])) {
+  if (hasFlag(req.user, permissionFlags.CURATOR)) {
     return Curation.findByPk(id, {
       include: [{ model: CurationType, as: 'types', through: { attributes: [] } }],
     }).then((curation) => {
@@ -1117,10 +1115,9 @@ function isPutLevelCurationHttpError(e: unknown): e is PutLevelCurationHttpError
 
 function userCanAssignCurationTypeAbilities(req: Request, typeAbilities: bigint): boolean {
   if (!req.user) return false;
-  if (hasAnyFlag(req.user, [permissionFlags.SUPER_ADMIN, permissionFlags.HEAD_CURATOR])) {
-    return true;
-  }
-  if (hasAnyFlag(req.user, [permissionFlags.CURATOR])) {
+  if (!canCurate(req.user)) return false;
+  if (canModerateCuration(req.user)) return true;
+  if (hasFlag(req.user, permissionFlags.CURATOR)) {
     return canAssignCurationType(BigInt(req.user.permissionFlags || 0), typeAbilities);
   }
   return false;
@@ -1145,10 +1142,9 @@ function userCanManageExistingCurationTypes(
   req: Request,
   types: InstanceType<typeof CurationType>[]
 ): boolean {
-  if (hasAnyFlag(req.user, [permissionFlags.SUPER_ADMIN, permissionFlags.HEAD_CURATOR])) {
-    return true;
-  }
-  if (!hasAnyFlag(req.user, [permissionFlags.CURATOR])) {
+  if (!canCurate(req.user)) return false;
+  if (canModerateCuration(req.user)) return true;
+  if (!hasFlag(req.user, permissionFlags.CURATOR)) {
     return false;
   }
   if (types.length === 0) return true;
@@ -1636,7 +1632,7 @@ router.put(
       if (
         existingRow &&
         (existingRow.types || []).length > 0 &&
-        !hasAnyFlag(req.user, [permissionFlags.SUPER_ADMIN, permissionFlags.HEAD_CURATOR])
+        !canModerateCuration(req.user)
       ) {
         const userFlags = BigInt(req.user?.permissionFlags || 0);
         for (const t of existingRow.types || []) {
@@ -1688,7 +1684,7 @@ router.put(
       // Visual field gating (OR): if any selected type enables CSS/color/description, that field may be updated.
       // shortDescription and description share the same ability flags (treat short as part of the description content).
       // Who may actually edit is still constrained by tier checks above (must assign every existing type, etc.).
-      if (!hasAnyFlag(req.user, [permissionFlags.SUPER_ADMIN, permissionFlags.HEAD_CURATOR])) {
+      if (!canModerateCuration(req.user)) {
         if (uniqueTypeIds.length === 0) {
           if (wantsCss) {
             throw { status: 403, error: 'You do not have permission to edit custom CSS for this curation' };
@@ -1869,7 +1865,7 @@ router.put(
       typesForVisualPut = curation.types || [];
     }
 
-    if (!hasAnyFlag(req.user, [permissionFlags.SUPER_ADMIN, permissionFlags.HEAD_CURATOR])) {
+    if (!canModerateCuration(req.user)) {
       if (typesForVisualPut.length === 0) {
         if (wantsCssPut || wantsColorPut || wantsAnyDescriptionFieldPut) {
           await safeTransactionRollback(transaction);

@@ -68,8 +68,9 @@ function bindScoreParams(options: {
 }
 
 /**
- * Only producer of `rankedScore` / `generalScore`. Ranked drops reclears
- * (`isDuplicate`); general does not.
+ * Only producer of `rankedScore` / `generalScore` / `totalScoreV2`. Ranked
+ * drops reclears (`isDuplicate`); general includes every live pass; total is
+ * best per level with no isDuplicate filter.
  */
 export async function computePlayerScores(
   options: ComputePlayerScoresOptions,

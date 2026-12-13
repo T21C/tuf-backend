@@ -35,7 +35,7 @@ describe('PlayerScoreService SQL contracts', () => {
     assert.equal(/player_pass_summary/i.test(GENERAL_SCORE_PASS_JOINS), false);
   });
 
-  it('drops reclears only on ranked snapshot, never on general score', () => {
+  it('drops reclears only on ranked snapshot, never on general or total score', () => {
     const snapshot = sqlCteBody(playerStatsQuery, 'PassesSnapshot');
     assert.ok(snapshot.includes(RANKED_PASS_DUPLICATE_FILTER));
     assert.match(snapshot, /EligiblePasses/);
@@ -47,6 +47,20 @@ describe('PlayerScoreService SQL contracts', () => {
     const general = sqlCteBody(playerStatsQuery, 'GeneralPassesData');
     assert.match(general, /FROM EligiblePasses p/);
     assert.equal(/isDuplicate/i.test(general), false);
+
+    const uniqueLevels = sqlCteBody(playerStatsQuery, 'UniqueLevelPasses');
+    assert.match(uniqueLevels, /FROM EligiblePasses p/);
+    assert.equal(/isDuplicate/i.test(uniqueLevels), false);
+    assert.match(uniqueLevels, /MAX\(p\.scoreV2\)/);
+
+    const total = sqlCteBody(playerStatsQuery, 'TotalScoreV2Calc');
+    assert.match(total, /FROM UniqueLevelPasses p/);
+    assert.equal(/PassesData/.test(total), false);
+    assert.equal(/isDuplicate/i.test(total), false);
+
+    const totalPasses = sqlCteBody(playerStatsQuery, 'TotalPassesCalc');
+    assert.match(totalPasses, /FROM UniqueLevelPasses p/);
+    assert.equal(/PassesData/.test(totalPasses), false);
   });
 
   it('keeps historical ranks on the same SQL module', () => {

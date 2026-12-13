@@ -9,7 +9,25 @@ import LevelRequest from '@/models/levels/LevelRequest.js';
 import Difficulty from '@/models/levels/Difficulty.js';
 import Pass from '@/models/passes/Pass.js';
 import User from '@/models/auth/User.js';
-import { searchLevelIdsInSet } from '@/server/services/elasticsearch/search/levels/levelSearch.js';
+import {
+  orderLevelIds,
+  searchRatingQueueLevelIds,
+} from '@/server/services/elasticsearch/search/levels/levelSearch.js';
+import {
+  isLevelQueueSort,
+  orderRowsByLevelIds,
+  parseRatingQueueOrder,
+  parseRatingQueueSeed,
+  parseRatingQueueSort,
+  type RatingQueueOrder,
+  type RatingQueueSort,
+} from '@/misc/utils/data/ratingQueueSort.js';
+import {
+  parseRatingQueueLevelFilters,
+  ratingQueueLevelFiltersActive,
+  type RatingQueueLevelFilters,
+} from '@/misc/utils/data/ratingQueueLevelFilters.js';
+import { parseFacetQueryString } from '@/misc/utils/search/facetQuery.js';
 import { fetchLevelsByIdsFromElasticsearch } from '@/server/services/elasticsearch/search/levels/fetchLevelsByIdsFromElasticsearch.js';
 import { pruneLevelForRatingList } from '@/server/services/elasticsearch/search/levels/ratingReferencedLevelSerialize.js';
 import { getOrFetchCacheLayer } from '@/server/middleware/stackedCacheLayers.js';
@@ -34,12 +52,12 @@ export const RATING_LIST_PAGE_SIZE = 30;
 export const RATING_LIST_CACHE_TTL_SEC = 300;
 export const RATING_LIST_CACHE_TAG = 'admin:ratings';
 
-export type RatingListSort = 'id' | 'ratings' | 'updatedAt' | 'createdAt';
-export type RatingListOrder = 'ASC' | 'DESC';
+export type RatingListSort = RatingQueueSort;
+export type RatingListOrder = RatingQueueOrder;
 export type ShowHideOnly = 'show' | 'hide' | 'only';
 export type VoteFilter = 'only' | 'exclude' | undefined;
 
-export interface RatingListQuery {
+export interface RatingListQuery extends RatingQueueLevelFilters {
   offset: number;
   limit: number;
   query: string;
@@ -61,6 +79,8 @@ export interface RatingListQuery {
   includeRequestBands?: RequestPguBand[] | null;
   userId: string | null;
   levelIdsFilter: number[] | null;
+  /** Client seed for RANDOM. Null lets the server generate one. */
+  seed: number | null;
 }
 
 export interface RatingListPage {
@@ -69,6 +89,8 @@ export interface RatingListPage {
   offset: number;
   limit: number;
   hasMore: boolean;
+  /** Present for RANDOM so the client can keep the same shuffle across pages. */
+  seed?: number;
 }
 
 const MANAGER_DETAIL_COUNT_SQL = `(
@@ -120,36 +142,25 @@ async function autoraterBandsByRatingId(ratingIds: number[]): Promise<Map<number
   return bands;
 }
 
-export function parseCommaSeparatedIds(query: string): number[] | null {
-  if (!query.includes(',')) return null;
-  const parts = query.split(',').map((part) => part.trim());
-  if (!parts.some((part) => part !== '')) return null;
-  if (!parts.every((part) => part === '' || /^\d+$/.test(part))) return null;
-  return parts.filter((part) => part !== '').map((part) => parseInt(part, 10));
-}
-
-/** Parse search-box string: vote / -vote tokens + remainder text or comma ids. */
+/**
+ * Parse the search box: `vote` / `-vote` tokens, then the remainder as standard
+ * level search (`field:value`, commas for AND, `|` for OR).
+ */
 export function parseRatingSearchBox(raw: string): {
   textQuery: string;
   vote: VoteFilter;
-  levelIds: number[] | null;
 } {
   let vote: VoteFilter;
   let text = (raw || '').trim();
 
   if (/^vote$/i.test(text)) {
-    return { textQuery: '', vote: 'only', levelIds: null };
+    return { textQuery: '', vote: 'only' };
   }
   if (text.toLowerCase().includes('-vote')) {
     vote = 'exclude';
     text = text.replace(/-vote/gi, '').trim();
   }
-
-  const levelIds = text ? parseCommaSeparatedIds(text) : null;
-  if (levelIds) {
-    return { textQuery: '', vote, levelIds };
-  }
-  return { textQuery: text, vote, levelIds: null };
+  return { textQuery: text, vote };
 }
 
 function normalizeShowHideOnly(value: unknown): ShowHideOnly {
@@ -180,13 +191,9 @@ export function parseRatingListQuery(
     Math.max(1, Number(reqQuery.limit) || RATING_LIST_PAGE_SIZE),
   );
 
-  const sortRaw = String(reqQuery.sort || 'id');
-  const sort: RatingListSort =
-    sortRaw === 'ratings' || sortRaw === 'updatedAt' || sortRaw === 'createdAt'
-      ? sortRaw
-      : 'id';
-  const order: RatingListOrder =
-    String(reqQuery.order || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+  const sort = parseRatingQueueSort(reqQuery.sort, 'id');
+  const order = parseRatingQueueOrder(reqQuery.order);
+  const seed = parseRatingQueueSeed(reqQuery.seed);
 
   const lowDiff = normalizeShowHideOnly(reqQuery.lowDiff);
   let includeRequestBands: RequestPguBand[] | null = null;
@@ -237,7 +244,9 @@ export function parseRatingListQuery(
     excludeUniversals: false,
     includeRequestBands,
     userId: userId || null,
-    levelIdsFilter: box.levelIds,
+    levelIdsFilter: null,
+    seed,
+    ...parseRatingQueueLevelFilters(reqQuery),
   };
 }
 
@@ -258,6 +267,13 @@ export function ratingListPageCacheKey(params: RatingListQuery): string {
     offset: params.offset,
     limit: params.limit,
     levelIds: params.levelIdsFilter ?? null,
+    ...(params.sort === 'RANDOM' ? { seed: params.seed } : {}),
+    pguFrom: params.pguFrom,
+    pguTo: params.pguTo,
+    specialDifficulties: params.specialDifficulties,
+    clearedFilter: params.clearedFilter,
+    availableDlFilter: params.availableDlFilter,
+    facetQuery: params.facetQuery,
   });
   const hash = createHash('sha1').update(payload).digest('hex').slice(0, 16);
   return `cache:layer:admin:ratings:page:${hash}`;
@@ -446,36 +462,29 @@ export async function hydrateRatingListRows(
   return rows;
 }
 
+function queueEsFilters(filters: RatingQueueLevelFilters) {
+  return {
+    clearedFilter: filters.clearedFilter,
+    availableDlFilter: filters.availableDlFilter,
+    specialDifficulties: filters.specialDifficulties,
+    pguRange: filters.pguFrom && filters.pguTo
+      ? { from: filters.pguFrom, to: filters.pguTo }
+      : undefined,
+    facetQueryV1: parseFacetQueryString(filters.facetQuery),
+  };
+}
+
 async function resolveSearchLevelIds(
-  textQuery: string,
-  levelIdsFilter: number[] | null
+  params: RatingListQuery,
 ): Promise<number[] | 'empty' | null> {
-  if (levelIdsFilter && levelIdsFilter.length > 0) {
-    return levelIdsFilter;
+  if (params.levelIdsFilter && params.levelIdsFilter.length > 0) {
+    return params.levelIdsFilter;
   }
-  if (!textQuery) {
+  if (!params.query && !ratingQueueLevelFiltersActive(params)) {
     return null;
   }
 
-  const pending = await Rating.findAll({
-    where: { confirmedAt: null },
-    attributes: ['levelId'],
-    include: [
-      {
-        model: Level,
-        as: 'level',
-        required: true,
-        attributes: [],
-        where: { toRate: true, isDeleted: false, isHidden: false },
-      },
-    ],
-  });
-  const pendingIds = [...new Set(pending.map((r) => r.levelId))];
-  if (pendingIds.length === 0) {
-    return 'empty';
-  }
-
-  const matched = await searchLevelIdsInSet(textQuery, pendingIds);
+  const matched = await searchRatingQueueLevelIds(params.query, queueEsFilters(params));
   if (matched.length === 0) {
     return 'empty';
   }
@@ -483,7 +492,7 @@ async function resolveSearchLevelIds(
 }
 
 async function fetchRatingListPageInternal(params: RatingListQuery): Promise<RatingListPage> {
-  const searchIds = await resolveSearchLevelIds(params.query, params.levelIdsFilter);
+  const searchIds = await resolveSearchLevelIds(params);
   if (searchIds === 'empty') {
     return {
       results: [],
@@ -597,6 +606,8 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
   const bandFiltered = Boolean(includeBandSet && includeBandSet.size < 3);
   const rankStateFiltered = params.rankState === 'rankable' || params.rankState === 'ratingOff';
   const memoryPage = Boolean(params.flows?.length) || rankStateFiltered;
+  const levelSortKey = isLevelQueueSort(params.sort) ? params.sort : null;
+  const sqlPage = !bandFiltered && !memoryPage && !levelSortKey;
 
   const findOptions: any = {
     where: ratingWhere,
@@ -604,7 +615,7 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
     order: orderClause,
     subQuery: false,
   };
-  if (!bandFiltered && !memoryPage) {
+  if (sqlPage) {
     findOptions.limit = params.limit;
     findOptions.offset = params.offset;
   }
@@ -618,7 +629,7 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
   }
 
   let total = 0;
-  if (!bandFiltered && !memoryPage) {
+  if (sqlPage) {
     if (havingParts.length > 0) {
       const countRows = await Rating.findAll({
         where: ratingWhere,
@@ -664,10 +675,24 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
       if (!band) return true;
       return includeBandSet.has(band);
     });
-    if (!memoryPage) {
+    if (!memoryPage && !levelSortKey) {
       total = pageRatings.length;
       pageRatings = pageRatings.slice(params.offset, params.offset + params.limit);
     }
+  }
+
+  let levelSortSeed: number | undefined;
+  if (levelSortKey && !memoryPage) {
+    const ordered = await orderLevelIds(
+      pageRatings.map((row) => row.levelId),
+      levelSortKey,
+      params.order,
+      params.seed,
+    );
+    pageRatings = orderRowsByLevelIds(pageRatings, ordered.ids, (row) => row.levelId);
+    total = pageRatings.length;
+    pageRatings = pageRatings.slice(params.offset, params.offset + params.limit);
+    levelSortSeed = ordered.seed;
   }
 
   let results = await hydrateRatingListRows(pageRatings);
@@ -679,6 +704,16 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
     }
     if (rankStateFiltered) {
       results = results.filter((row) => row.rankState === params.rankState);
+    }
+    if (levelSortKey) {
+      const ordered = await orderLevelIds(
+        results.map((row) => Number(row.levelId)).filter((id) => Number.isFinite(id) && id > 0),
+        levelSortKey,
+        params.order,
+        params.seed,
+      );
+      results = orderRowsByLevelIds(results, ordered.ids, (row) => Number(row.levelId));
+      levelSortSeed = ordered.seed;
     }
     total = results.length;
     results = results.slice(params.offset, params.offset + params.limit);
@@ -692,22 +727,27 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
         row.requesterFR as string | null | undefined
       );
     });
-    return {
+    return pageWithSeed({
       results,
       total: results.length,
       offset: params.offset,
       limit: params.limit,
       hasMore: false,
-    };
+    }, levelSortSeed);
   }
 
-  return {
+  return pageWithSeed({
     results,
     total,
     offset: params.offset,
     limit: params.limit,
     hasMore: params.offset + params.limit < total,
-  };
+  }, levelSortSeed);
+}
+
+function pageWithSeed(page: RatingListPage, seed?: number): RatingListPage {
+  if (seed == null) return page;
+  return { ...page, seed };
 }
 
 export async function getRatingListPage(params: RatingListQuery): Promise<RatingListPage> {

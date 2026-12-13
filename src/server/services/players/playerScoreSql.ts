@@ -1,9 +1,10 @@
 /**
- * Ranked and general score SQL. Kept free of DB/env imports so contract tests can
- * load it in isolation.
+ * Ranked, general, and total score SQL. Kept free of DB/env imports so contract
+ * tests can load it in isolation.
  *
  * Ranked: live visible passes with isDuplicate = false, best per level.
  * General: every live visible pass, no isDuplicate filter.
+ * Total: best pass per level from every live visible pass, no isDuplicate filter.
  *
  * Optional binds:
  *   :playerIds         — list of player IDs (player-scoped query only)
@@ -93,6 +94,14 @@ const PLAYER_SCORE_AGGREGATE_CTES = `
     FROM EligiblePasses p
     GROUP BY p.playerId, p.levelId
   ),
+  UniqueLevelPasses AS (
+    SELECT
+      p.playerId,
+      p.levelId,
+      MAX(p.scoreV2) as scoreV2
+    FROM EligiblePasses p
+    GROUP BY p.playerId, p.levelId
+  ),
   RankedScores AS (
     SELECT
       p.playerId,
@@ -120,7 +129,7 @@ const PLAYER_SCORE_AGGREGATE_CTES = `
     SELECT
       p.playerId,
       SUM(p.scoreV2) as totalScoreV2
-    FROM PassesData p
+    FROM UniqueLevelPasses p
     GROUP BY p.playerId
   ),
   PPScoreCalc AS (
@@ -245,7 +254,7 @@ const PLAYER_SCORE_AGGREGATE_CTES = `
     SELECT
       p.playerId,
       COUNT(*) as totalPasses
-    FROM PassesData p
+    FROM UniqueLevelPasses p
     GROUP BY p.playerId
   ),
   StatsRows AS (

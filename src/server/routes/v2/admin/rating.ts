@@ -32,7 +32,7 @@ import { LevelRequestError } from '@/server/services/requests/levelRequestServic
 import { manageRatingDiscordThread } from '@/server/services/ratings/ratingDiscordThread.js';
 import { readRatingThreadRequest } from '@/misc/utils/data/ratingThread.js';
 import { safeTransactionRollback } from '@/misc/utils/Utility.js';
-import { hasFlag } from '@/misc/utils/auth/permissionUtils.js';
+import { canCastManagerVote, hasFlag } from '@/misc/utils/auth/permissionUtils.js';
 import { permissionFlags } from '@/config/constants.js';
 import { CacheInvalidation } from '@/server/middleware/cache.js';
 import {
@@ -225,7 +225,7 @@ router.get(
     operationId: 'getAdminRatings',
     summary: 'Unconfirmed ratings (paged)',
     description:
-      'Paged pending ratings (confirmedAt null, toRate true). Hybrid ES text search + MySQL filters. Query includeP/includeG/includeU (default all on) hides cards by the AutoRater average band, same as Zen Mode. Cards with no AutoRater vote stay listed. rankState=rankable|ratingOff keeps that computed agreement state. Cached public pages; myRated hide/only uncached.',
+      'Paged pending ratings (confirmedAt null, toRate true). Query uses the public level search syntax (field:value, commas for AND, | for OR, #id). sort is id, ratings, updatedAt, createdAt, or a level sort (RECENT, DIFF, CLEARS, TOTAL_CLEARS, LIKES, BASESCORE, BPM, TILES, TIME, RANDOM) with order ASC|DESC. RANDOM accepts seed and echoes it. includeP/includeG/includeU (default all on) hides cards by the AutoRater average band, same as Zen Mode. Cards with no AutoRater vote stay listed. rankState=rankable|ratingOff keeps that computed agreement state. Cached public pages; myRated hide/only uncached.',
     tags: ['Admin', 'Rating'],
     responses: { 200: { description: 'Paged ratings list' }, ...standardErrorResponses500 },
   }),
@@ -603,7 +603,7 @@ router.put(
         });
       }
 
-      if (!isCommunityRating && !hasFlag(user, permissionFlags.RATER)) {
+      if (!isCommunityRating && !canCastManagerVote(user)) {
         await safeTransactionRollback(transaction);
         return res.status(403).json({ error: 'User is not a rater' });
       }
@@ -687,7 +687,7 @@ router.put(
       const isNewOfficialRaterVote =
         !existingDetail &&
         !isCommunityRating &&
-        hasFlag(user, permissionFlags.RATER);
+        canCastManagerVote(user);
       const nomineeNow = new Date();
       const priorOfficialCountThisMonth = isNewOfficialRaterVote
         ? await countOfficialVotesInUtcMonth('rating', user.id, nomineeNow, transaction)

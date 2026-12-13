@@ -9,7 +9,7 @@ const SLOW_QUERY_THRESHOLD_MS = process.env.SLOW_QUERY_THRESHOLD_MS
 
 /** SQL fragments excluded from slow-query warnings (expected to be slow). */
 export const POOL_SLOW_QUERY_EXCLUDED_PATTERNS = [
-  'EligiblePasses AS', // PlayerScoreService ranked/general calculation
+  'EligiblePasses AS', // PlayerScoreService ranked/general/total calculation
   'WITH PassesData AS', // legacy player stats CTE
   'player_pass_summary', // Views involving pass summaries
 ] as const;

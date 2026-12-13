@@ -25,6 +25,13 @@ test('parseCurationRatingListQuery defaults and clamps list params', () => {
     flows: null,
     vote: 'include',
     userId: null,
+    seed: null,
+    pguFrom: null,
+    pguTo: null,
+    specialDifficulties: [],
+    clearedFilter: 'show',
+    availableDlFilter: 'show',
+    facetQuery: null,
   });
   const parsed = parseCurationRatingListQuery(
     {
@@ -54,4 +61,12 @@ test('parseCurationRatingListQuery accepts date-added sort', () => {
   const parsed = parseCurationRatingListQuery({sort: 'createdAt', order: 'DESC'}, null);
   assert.equal(parsed.sort, 'createdAt');
   assert.equal(parsed.order, 'DESC');
+  assert.equal(parsed.seed, null);
+});
+
+test('parseCurationRatingListQuery accepts level sorts and a random seed', () => {
+  const parsed = parseCurationRatingListQuery({sort: 'diff', order: 'desc', seed: '42'}, null);
+  assert.equal(parsed.sort, 'DIFF');
+  assert.equal(parsed.order, 'DESC');
+  assert.equal(parsed.seed, 42);
 });
