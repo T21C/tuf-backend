@@ -46,7 +46,38 @@ export function isGoogleDriveHost(hostname: string): boolean {
   return host === 'drive.google.com' || host.endsWith('.drive.google.com') || host === 'drive.usercontent.google.com';
 }
 
-/** Drive view links become the direct download URL. Every other URL is unchanged. */
+/**
+ * Attachment objects on these hosts are signed and expire quickly.
+ * `fixcdn.hyonsu.com` refreshes that signature for the same path.
+ */
+const DISCORD_ATTACHMENT_CDN_HOSTS = new Set([
+  'cdn.discord.com',
+  'cdn.discordapp.com',
+  'media.discordapp.net',
+]);
+
+const HYONSU_FIXCDN_HOST = 'fixcdn.hyonsu.com';
+
+function rewriteDiscordAttachmentCdnUrl(parsed: URL): string | null {
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (!DISCORD_ATTACHMENT_CDN_HOSTS.has(host)) return null;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!parsed.pathname.startsWith('/attachments/')) return null;
+
+  const rewritten = new URL(parsed.href);
+  rewritten.protocol = 'https:';
+  rewritten.hostname = HYONSU_FIXCDN_HOST;
+  rewritten.port = '';
+  rewritten.username = '';
+  rewritten.password = '';
+  return rewritten.href;
+}
+
+/**
+ * Drive view links become the direct download URL.
+ * Discord attachment CDN links are fetched through the Hyonsu proxy so an
+ * expired signature does not fail CDN zip import. Every other URL is unchanged.
+ */
 export function resolveDirectDownloadUrl(url: string): string {
   const trimmed = url.trim();
   let parsed: URL;
@@ -55,14 +86,14 @@ export function resolveDirectDownloadUrl(url: string): string {
   } catch {
     return trimmed;
   }
-  if (!isGoogleDriveHost(parsed.hostname)) {
-    return trimmed;
+  if (isGoogleDriveHost(parsed.hostname)) {
+    const match = parsed.pathname.match(/\/d\/([a-zA-Z0-9_-]+)/);
+    if (!match) {
+      return trimmed;
+    }
+    return `https://drive.usercontent.google.com/download?id=${match[1]}`;
   }
-  const match = parsed.pathname.match(/\/d\/([a-zA-Z0-9_-]+)/);
-  if (!match) {
-    return trimmed;
-  }
-  return `https://drive.usercontent.google.com/download?id=${match[1]}`;
+  return rewriteDiscordAttachmentCdnUrl(parsed) ?? trimmed;
 }
 
 function ipv4ToInt(ip: string): number | null {

@@ -662,3 +662,27 @@ export async function buildCompleteCurationRatingById(id: number) {
 export async function buildCompleteCurationRatingByLevelId(levelId: number) {
   return loadCompleteCurationRating({levelId, confirmedAt: null});
 }
+
+/** Latest confirmed curation rating for the level page, with voter picks. */
+export async function buildSettledCurationRatingByLevelId(levelId: number) {
+  const rating = await CurationRating.findOne({
+    where: {
+      levelId,
+      confirmedAt: {[Op.ne]: null},
+    },
+    include: [detailInclude(true)],
+    order: [['confirmedAt', 'DESC']],
+  });
+  if (!rating) return null;
+  const types = await loadCurationTypeRefs();
+  const details = rating.details || [];
+  const averages = averageCurationRatingPicks(details, types);
+  return {
+    id: rating.id,
+    levelId: rating.levelId,
+    confirmedAt: rating.confirmedAt,
+    averageChartTypeId: averages.chartTypeId,
+    averageVfxTypeId: averages.vfxTypeId,
+    details: details.map((detail) => serializeDetail(detail, true)),
+  };
+}

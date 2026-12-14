@@ -24,6 +24,7 @@ import CurationType from '@/models/curations/CurationType.js';
 import LevelTag from '@/models/levels/LevelTag.js';
 import { TAG_GROUP_INCLUDE, loadSerializedAssignedTags, tagGroupName } from '@/server/services/data/levelTagGroupService.js';
 import { attachSerializedAccuracySamples } from '@/server/services/ratings/ratingAccuracyService.js';
+import { buildSettledCurationRatingByLevelId } from '@/server/services/curations/curationRatingListService.js';
 import { isSuperAdminOrTranslatorRead } from '@/misc/utils/auth/permissionUtils.js';
 import cdnService, { CdnError, respondWithCdnError } from '@/server/services/core/CdnService.js';
 import CurationSchedule from '@/models/curations/CurationSchedule.js';
@@ -823,6 +824,33 @@ router.get(
     return res.status(500).json({ error: 'Failed to fetch level ratings' });
   }
 });
+
+router.get(
+  '/:id([0-9]{1,20})/curation-ratings',
+  Auth.addUserToRequest(),
+  ApiDoc({
+    operationId: 'getLevelCurationRatings',
+    summary: 'Get settled curation ratings',
+    description: 'Returns the latest confirmed curation rating for a level, including voter picks. Null when none is settled.',
+    tags: ['Levels'],
+    security: ['bearerAuth'],
+    params: { id: idParamSpec },
+    responses: { 200: { description: 'Settled curation rating or null' }, ...standardErrorResponses500 },
+  }),
+  async (req: Request, res: Response) => {
+    try {
+      const levelId = parseInt(req.params.id, 10);
+      if (!Number.isFinite(levelId) || levelId <= 0) {
+        return res.status(400).json({ error: 'Invalid level ID' });
+      }
+      const rating = await buildSettledCurationRatingByLevelId(levelId);
+      return res.json(rating);
+    } catch (error) {
+      logger.error('Error fetching level curation ratings:', error);
+      return res.status(500).json({ error: 'Failed to fetch level curation ratings' });
+    }
+  }
+);
 
 
 router.get(
