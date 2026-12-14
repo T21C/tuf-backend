@@ -1,6 +1,10 @@
 import { CDN_CONFIG } from '@/externalServices/cdnService/config.js';
 import { parseSongVerificationState } from '@/models/verificationStates.js';
 import { classifyLevelZipUserLink } from '@/misc/utils/data/levelZipUserLink.js';
+import {
+  AnnouncementDelayError,
+  readAnnouncementRequestFromBody,
+} from '@/misc/utils/pass/announcementDelay.js';
 
 import { cleanVideoUrl } from '../shared/videoUrl.js';
 import { sanitizeNotes, sanitizeTextInput } from '../shared/sanitize.js';
@@ -40,6 +44,8 @@ export interface LevelFormSanitised {
   tagIds: number[];
   /** Submitter confirmed they followed credited artists' genAI rules. */
   genAiAcknowledged: boolean;
+  skipAnnouncement: boolean;
+  announceAt: Date | null;
 }
 
 export interface ParsedLevelForm {
@@ -210,6 +216,17 @@ export function parseAndSanitizeLevelForm(body: Record<string, unknown>): Parsed
   const evidenceType: 'song' | 'artist' = evidenceTypeRaw === 'artist' ? 'artist' : 'song';
   const genAiAcknowledged = asBool(body.genAiAcknowledged);
 
+  let skipAnnouncement = false;
+  let announceAt: Date | null = null;
+  try {
+    const request = readAnnouncementRequestFromBody(body);
+    skipAnnouncement = request.skipAnnouncement;
+    announceAt = request.announceAt;
+  } catch (err) {
+    const message = err instanceof AnnouncementDelayError ? err.message : 'Invalid announcement time';
+    errors.push({ field: 'announceAt', message });
+  }
+
   const sanitized: LevelFormSanitised = {
     artist,
     song,
@@ -230,6 +247,8 @@ export function parseAndSanitizeLevelForm(body: Record<string, unknown>): Parsed
     evidenceType,
     tagIds,
     genAiAcknowledged,
+    skipAnnouncement,
+    announceAt,
   };
 
   return { sanitized, errors };

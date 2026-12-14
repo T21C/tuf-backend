@@ -100,6 +100,7 @@ export interface ILevel extends IBaseModel {
   curationBlockedByCreator?: boolean;
   previousDiffId?: number;
   isAnnounced: boolean;
+  announceAt?: Date | null;
   isDeleted: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -157,6 +158,9 @@ export interface IPass extends IBaseModel {
   xaccuracy?: number | null;
   scoreV2: number | null;
   isAnnounced: boolean | null;
+  announceAt?: Date | null;
+  announcementHold?: boolean;
+  announcementScheduledBy?: string | null;
   isDeleted: boolean | null;
   isHidden: boolean | null;
   isDuplicate: boolean | null;
@@ -321,6 +325,8 @@ export interface IPassSubmission extends IBaseModel {
   status: 'pending' | 'approved' | 'declined';
   isLocked?: boolean;
   assignedPlayerId?: number | null;
+  announceAt?: Date | null;
+  skipAnnouncement?: boolean;
 
   // Associations
   assignedPlayer?: IPlayer;

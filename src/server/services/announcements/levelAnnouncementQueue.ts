@@ -1,6 +1,8 @@
-import type { Transaction } from 'sequelize';
+import { Op, type Transaction } from 'sequelize';
 import LevelAnnouncementQueue from '@/models/levels/LevelAnnouncementQueue.js';
-import type Level from '@/models/levels/Level.js';
+import Level from '@/models/levels/Level.js';
+import { logger } from '@/server/services/core/LoggerService.js';
+import { isFutureAnnounceAt } from '@/misc/utils/pass/announcementDelay.js';
 import {
   type LevelAnnouncementFacet,
   type LevelAnnouncementKind,
@@ -301,6 +303,8 @@ export type LevelAnnouncementSyncContext = {
     xaccCurveMeta?: unknown | null;
     toRate?: boolean;
     previousDiffId?: number | null;
+    isAnnounced?: boolean;
+    announceAt?: Date | string | null;
   };
   toRateTransition?: boolean | null;
   enqueuedBy?: string | null;
@@ -351,6 +355,11 @@ export async function syncAnnouncementQueueAfterLevelSave(
 
   const kind = isFirstRating ? 'NEW' : 'RERATE';
 
+  if (kind === 'NEW') {
+    if (ctx.newLevel.isAnnounced) return;
+    if (isFutureAnnounceAt(ctx.newLevel.announceAt)) return;
+  }
+
   await enqueueLevelAnnouncement({
     levelId: ctx.newLevel.id,
     kind,
@@ -360,6 +369,51 @@ export async function syncAnnouncementQueueAfterLevelSave(
     enqueuedBy: ctx.enqueuedBy ?? null,
     transaction: ctx.transaction,
   });
+}
+
+const DUE_LEVEL_BATCH = 100;
+
+/** Enqueue NEW announcements whose submitter delay has elapsed. */
+export async function enqueueDueDelayedLevelAnnouncements(
+  now = new Date(),
+): Promise<number> {
+  const dueLevels = await Level.findAll({
+    where: {
+      announceAt: { [Op.ne]: null, [Op.lte]: now },
+      isAnnounced: false,
+      isDeleted: false,
+      toRate: false,
+      diffId: { [Op.ne]: 0 },
+    },
+    limit: DUE_LEVEL_BATCH,
+  });
+
+  let processed = 0;
+  for (const level of dueLevels) {
+    try {
+      const pending = await LevelAnnouncementQueue.findOne({
+        where: { levelId: level.id, status: 'PENDING' },
+      });
+      if (!pending) {
+        const before = snapshotFromLevel(level, { diffId: 0, baseScore: null });
+        const after = snapshotFromLevel(level);
+        await enqueueLevelAnnouncement({
+          levelId: level.id,
+          kind: 'NEW',
+          before,
+          after,
+        });
+      }
+      await level.update({ announceAt: null });
+      processed += 1;
+    } catch (err) {
+      logger.error('[LevelAnnouncementDelay] Failed to enqueue due level', {
+        levelId: level.id,
+        err,
+      });
+    }
+  }
+  return processed;
 }
 
 export async function syncAnnouncementQueueAfterCurveChange(args: {

@@ -104,7 +104,12 @@ export const AnnouncementDeliveryTracker = {
     try {
       if (kind === 'pass') {
         await Pass.update(
-          { isAnnounced: true },
+          {
+            isAnnounced: true,
+            announcementHold: false,
+            announceAt: null,
+            announcementScheduledBy: null,
+          },
           { where: { id: { [Op.in]: newlyCompleted }, isAnnounced: false } },
         );
       } else if (kind === 'curation' || kind === 'curation_rerate') {

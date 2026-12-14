@@ -43,6 +43,8 @@ class LevelSubmission extends BaseModel {
   declare artistRequestId: number | null;
   /** Submitter confirmed they followed credited artists' genAI rules. */
   declare genAiAcknowledged: boolean;
+  declare announceAt: Date | null;
+  declare skipAnnouncement: boolean;
 
   // Virtual fields from associations
   declare creatorRequests?: LevelSubmissionCreatorRequest[];
@@ -216,6 +218,18 @@ LevelSubmission.init(
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: false,
+    },
+    announceAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+      comment: 'Submitter-requested Discord announcement time',
+    },
+    skipAnnouncement: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      comment: 'Submitter asked not to announce this chart',
     },
   },
   {

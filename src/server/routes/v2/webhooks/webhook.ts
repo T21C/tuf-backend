@@ -62,6 +62,8 @@ import type {
 } from '@/server/services/discord/AnnouncementDeliveryTracker.js';
 import { AnnouncementDeliveryTracker } from '@/server/services/discord/AnnouncementDeliveryTracker.js';
 import { AnnouncementJobService } from '@/server/services/announcements/AnnouncementJobService.js';
+import { enqueuePassAnnouncementsWithDelay } from '@/server/services/announcements/passAnnouncementEnqueue.js';
+import { isFutureAnnounceAt, PASS_ANNOUNCED_CLEAR } from '@/misc/utils/pass/announcementDelay.js';
 import { canAccessAnnouncementKind } from '@/misc/utils/auth/announcementAccess.js';
 import { allowsTranslatorStaffRead } from '@/misc/utils/auth/permissionUtils.js';
 import LevelAnnouncementQueue from '@/models/levels/LevelAnnouncementQueue.js';
@@ -851,24 +853,6 @@ async function rejectIfDiscordWebhookBlocked(
   });
 }
 
-async function buildPassLabels(passIds: number[]): Promise<Map<number, string>> {
-  const labels = new Map<number, string>();
-  if (passIds.length === 0) return labels;
-  const passes = await Pass.findAll({
-    where: { id: { [Op.in]: passIds } },
-    include: [
-      { model: Level, as: 'level', attributes: ['song', 'artist', 'suffix'] },
-      { model: Player, as: 'player', attributes: ['name'] },
-    ],
-  });
-  for (const pass of passes) {
-    const song = appendSongSuffix(pass.level?.song, pass.level?.suffix) || 'Unknown';
-    const player = pass.player?.name || 'Unknown';
-    labels.set(pass.id, `${song} — ${player}`);
-  }
-  return labels;
-}
-
 async function buildQueueRowLabels(queueRowIds: number[]): Promise<Map<number, string>> {
   const labels = new Map<number, string>();
   if (queueRowIds.length === 0) return labels;
@@ -943,15 +927,25 @@ async function queueCurationAnnouncement(
   return res.json(announceResponse(job));
 }
 
-function announceResponse(job: Awaited<ReturnType<typeof AnnouncementJobService.createOrMergeRequest>>) {
+function announceResponse(
+  job: Awaited<ReturnType<typeof AnnouncementJobService.createOrMergeRequest>> | null,
+  scheduledPassIds: number[] = [],
+) {
+  const addedItemCount = job?.addedItemCount || 0;
   return {
     success: true,
-    message: job.addedItemCount > 0 ? 'Webhook queued' : 'Nothing new to send',
-    requestId: job.requestId,
-    kind: job.kind,
-    itemCount: job.itemCount,
-    addedItemCount: job.addedItemCount,
-    nothingToSend: job.addedItemCount === 0,
+    message:
+      addedItemCount > 0
+        ? 'Webhook queued'
+        : scheduledPassIds.length > 0
+          ? 'Passes scheduled'
+          : 'Nothing new to send',
+    requestId: job?.requestId || null,
+    kind: job?.kind || 'pass',
+    itemCount: job?.itemCount || 0,
+    addedItemCount,
+    nothingToSend: addedItemCount === 0 && scheduledPassIds.length === 0,
+    scheduledPassIds,
   };
 }
 
@@ -1051,9 +1045,6 @@ router.post(
   }),
   async (req: Request, res: Response) => {
     try {
-      const blocked = await rejectIfDiscordWebhookBlocked(res);
-      if (blocked) return blocked;
-
       const {passIds} = req.body;
 
       if (!Array.isArray(passIds)) {
@@ -1061,29 +1052,23 @@ router.post(
       }
 
       const sorted = [...passIds].sort((a, b) => a - b);
-      const labelsByItemId = await buildPassLabels(sorted);
-      const job = await AnnouncementJobService.createOrMergeRequest({
-        kind: 'pass',
-        itemIds: sorted,
-        labelsByItemId,
-        user: {
-          id: String(req.user?.id || ''),
-          username: req.user?.username,
-          nickname: req.user?.nickname,
-        },
+      const existing = await Pass.findAll({
+        where: { id: { [Op.in]: sorted }, isAnnounced: false, isDeleted: false },
+        attributes: ['id', 'announceAt'],
       });
-
-      if (job.addedItemIds.length > 0) {
-        const nonce = crypto.randomUUID();
-        await OutboxService.emit(OUTBOX_EVENT_TYPES.DiscordPassBatchAnnouncement, {
-          aggregate: 'pass_webhook',
-          aggregateId: nonce,
-          dedupKey: null,
-          payload: { passIds: job.addedItemIds },
-        });
+      const hasImmediate = existing.some((pass) => !isFutureAnnounceAt(pass.announceAt));
+      if (hasImmediate) {
+        const blocked = await rejectIfDiscordWebhookBlocked(res);
+        if (blocked) return blocked;
       }
 
-      return res.json(announceResponse(job));
+      const { job, scheduledPassIds } = await enqueuePassAnnouncementsWithDelay(sorted, {
+        id: String(req.user?.id || ''),
+        username: req.user?.username,
+        nickname: req.user?.nickname,
+      });
+
+      return res.json(announceResponse(job, scheduledPassIds));
     } catch (error) {
       logger.error('Error sending webhook:', error);
       return res.status(500).json({
@@ -1280,7 +1265,7 @@ router.post(
 
       // Mark passes as announced without sending webhooks
       await Pass.update(
-        { isAnnounced: true },
+        { ...PASS_ANNOUNCED_CLEAR },
         { where: { id: { [Op.in]: passIds } } }
       );
 

@@ -114,6 +114,11 @@ export async function initializeRuntimeServices(): Promise<void> {
   const { PlayerBanExpiryService } = await import('@/server/services/accounts/PlayerBanExpiryService.js');
   PlayerBanExpiryService.getInstance();
 
+  const { PassAnnouncementDelayCronService } = await import(
+    '@/server/services/announcements/PassAnnouncementDelayCronService.js'
+  );
+  PassAnnouncementDelayCronService.getInstance();
+
   const { AuditLogService } = await import('@/server/services/core/AuditLogService.js');
   AuditLogService.startScheduledRetention();
 

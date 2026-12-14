@@ -369,6 +369,8 @@ async function createSubmissionRows(args: {
       notes: sanitized.notes,
       requestedTagIds: sanitized.tagIds.length > 0 ? sanitized.tagIds : null,
       genAiAcknowledged: sanitized.genAiAcknowledged,
+      skipAnnouncement: sanitized.skipAnnouncement,
+      announceAt: sanitized.announceAt,
       status: 'pending',
       charter: '',
       vfxer: '',
