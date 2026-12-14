@@ -13,6 +13,7 @@ export {
   isArtistGenAiStance,
   isArtistVerificationState,
   isRestrictingArtistGenAiStance,
+  parseArtistGenAiConditions,
   parseArtistGenAiStance,
   parseArtistVerificationState,
 } from '@/models/verificationStates.js';
@@ -27,6 +28,7 @@ type ArtistAttributes = {
   verificationState: ArtistVerificationState;
   tufVerified: boolean;
   genAiStance: ArtistGenAiStance;
+  genAiConditions: string | null;
   extraInfo: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -34,7 +36,7 @@ type ArtistAttributes = {
 
 type ArtistCreationAttributes = Optional<
   ArtistAttributes,
-  'id' | 'tufVerified' | 'genAiStance' | 'createdAt' | 'updatedAt'
+  'id' | 'tufVerified' | 'genAiStance' | 'genAiConditions' | 'createdAt' | 'updatedAt'
 >;
 
 class Artist extends Model<ArtistAttributes, ArtistCreationAttributes> {
@@ -44,6 +46,7 @@ class Artist extends Model<ArtistAttributes, ArtistCreationAttributes> {
   declare verificationState: ArtistAttributes['verificationState'];
   declare tufVerified: boolean;
   declare genAiStance: ArtistAttributes['genAiStance'];
+  declare genAiConditions: string | null;
   declare extraInfo: string | null;
   declare createdAt: Date;
   declare updatedAt: Date;
@@ -87,6 +90,10 @@ Artist.init(
       type: DataTypes.ENUM(...ARTIST_GEN_AI_STANCES),
       allowNull: false,
       defaultValue: 'none',
+    },
+    genAiConditions: {
+      type: DataTypes.TEXT,
+      allowNull: true,
     },
     extraInfo: {
       type: DataTypes.TEXT,
