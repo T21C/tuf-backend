@@ -258,7 +258,7 @@ router.put(
             {
               model: Artist,
               as: 'artist',
-              attributes: ['id', 'name', 'avatarUrl', 'verificationState', 'genAiStance']
+              attributes: ['id', 'name', 'avatarUrl', 'verificationState', 'genAiStance', 'genAiConditions']
             }
           ]
         }

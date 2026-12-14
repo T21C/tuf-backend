@@ -94,6 +94,33 @@ void test('drive confirm urls go through the same admission check as any other l
     'https://drive.google.com.evil.example/file/d/abc/view',
   );
 
+  const discordZip =
+    'https://cdn.discord.com/attachments/111/222/level.zip?ex=abc&is=def&hm=ghi';
+  assert.equal(
+    resolveDirectDownloadUrl(discordZip),
+    'https://fixcdn.hyonsu.com/attachments/111/222/level.zip?ex=abc&is=def&hm=ghi',
+  );
+  assert.equal(
+    resolveDirectDownloadUrl('http://cdn.discordapp.com:443/attachments/1/2/pack.zip'),
+    'https://fixcdn.hyonsu.com/attachments/1/2/pack.zip',
+  );
+  assert.equal(
+    resolveDirectDownloadUrl('https://media.discordapp.net/attachments/9/8/chart.zip'),
+    'https://fixcdn.hyonsu.com/attachments/9/8/chart.zip',
+  );
+  assert.equal(
+    resolveDirectDownloadUrl('https://cdn.discord.com/avatars/1/a.png'),
+    'https://cdn.discord.com/avatars/1/a.png',
+  );
+  assert.equal(
+    resolveDirectDownloadUrl('https://cdn.discord.com.evil.example/attachments/1/2/a.zip'),
+    'https://cdn.discord.com.evil.example/attachments/1/2/a.zip',
+  );
+  assert.equal(
+    resolveDirectDownloadUrl('https://fixcdn.hyonsu.com/attachments/1/2/a.zip'),
+    'https://fixcdn.hyonsu.com/attachments/1/2/a.zip',
+  );
+
   const html = [
     '<html><form id="download-form" action="http://169.254.169.254/latest/meta-data/">',
     '<input type="hidden" name="id" value="file">',

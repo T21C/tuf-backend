@@ -1,7 +1,9 @@
 import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ARTIST_GEN_AI_CONDITIONS_MAX_CHARS,
   isRestrictingArtistGenAiStance,
+  parseArtistGenAiConditions,
   parseArtistGenAiStance,
 } from './verificationStates.js';
 
@@ -20,6 +22,25 @@ describe('parseArtistGenAiStance', () => {
     assert.equal(parseArtistGenAiStance(undefined), null);
     assert.equal(parseArtistGenAiStance(''), null);
     assert.equal(parseArtistGenAiStance('allowed'), null);
+  });
+});
+
+describe('parseArtistGenAiConditions', () => {
+  it('trims and treats empty as null', () => {
+    assert.deepEqual(parseArtistGenAiConditions(null), {ok: true, value: null});
+    assert.deepEqual(parseArtistGenAiConditions('  '), {ok: true, value: null});
+    assert.deepEqual(parseArtistGenAiConditions('  no AI thumbs  '), {
+      ok: true,
+      value: 'no AI thumbs',
+    });
+  });
+
+  it('rejects non-strings and over-length text', () => {
+    assert.deepEqual(parseArtistGenAiConditions(1), {ok: false});
+    assert.deepEqual(
+      parseArtistGenAiConditions('x'.repeat(ARTIST_GEN_AI_CONDITIONS_MAX_CHARS + 1)),
+      {ok: false},
+    );
   });
 });
 

@@ -5,7 +5,9 @@ import { ApiDoc } from '@/server/middleware/apiDoc.js';
 import { standardErrorResponses404500, idParamSpec, errorResponseSchema } from '@/server/schemas/v2/database/index.js';
 import Artist, { parseArtistVerificationState, ARTIST_VERIFICATION_STATES } from '@/models/artists/Artist.js';
 import {
+  ARTIST_GEN_AI_CONDITIONS_MAX_CHARS,
   ARTIST_GEN_AI_STANCES,
+  parseArtistGenAiConditions,
   parseArtistGenAiStance,
   parseTufVerifiedFlag,
 } from '@/models/verificationStates.js';
@@ -564,7 +566,7 @@ router.put('/:id([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Res
       return res.status(404).json({error: 'Artist not found'});
     }
 
-    const {name, verificationState, tufVerified, extraInfo, genAiStance} = req.body;
+    const {name, verificationState, tufVerified, extraInfo, genAiStance, genAiConditions} = req.body;
 
     if (name && typeof name === 'string') {
       artist.name = name.trim();
@@ -600,6 +602,16 @@ router.put('/:id([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Res
         });
       }
       artist.genAiStance = parsedGenAiStance;
+    }
+    if (genAiConditions !== undefined) {
+      const parsedConditions = parseArtistGenAiConditions(genAiConditions);
+      if (!parsedConditions.ok) {
+        await safeTransactionRollback(transaction);
+        return res.status(400).json({
+          error: `Invalid genAiConditions. Use a string of at most ${ARTIST_GEN_AI_CONDITIONS_MAX_CHARS} characters, or null`,
+        });
+      }
+      artist.genAiConditions = parsedConditions.value;
     }
 
     await artist.save({transaction});

@@ -89,3 +89,15 @@ export function parseArtistGenAiStance(value: unknown): ArtistGenAiStance | null
 export function isRestrictingArtistGenAiStance(value: unknown): boolean {
   return value === 'conditional' || value === 'declined';
 }
+
+export const ARTIST_GEN_AI_CONDITIONS_MAX_CHARS = 2000;
+
+/** Trimmed text, empty as null. Over-length strings return null so the caller can 400. */
+export function parseArtistGenAiConditions(value: unknown): {ok: true; value: string | null} | {ok: false} {
+  if (value === null) return {ok: true, value: null};
+  if (typeof value !== 'string') return {ok: false};
+  const trimmed = value.trim();
+  if (!trimmed) return {ok: true, value: null};
+  if (trimmed.length > ARTIST_GEN_AI_CONDITIONS_MAX_CHARS) return {ok: false};
+  return {ok: true, value: trimmed};
+}
