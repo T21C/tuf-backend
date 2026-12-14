@@ -68,6 +68,10 @@ import { notifyChartSubmission } from '@/server/services/notifications/levelSubm
 import { resolveLevelCreatedAtFromVideoLink } from '@/misc/utils/data/levelCreatedAtFromVideoLink.js';
 import { getSongDisplayName } from '@/misc/utils/data/levelHelpers.js';
 import { CacheInvalidation } from '@/server/middleware/cache.js';
+import {
+  resolveLevelAnnouncementOnCreate,
+  resolvePassAnnouncementOnCreate,
+} from '@/misc/utils/pass/announcementDelay.js';
 import { broadcastRatingUpsert } from '@/server/services/ratings/ratingListService.js';
 import { ensureOpenRating } from '@/server/services/ratings/openRatingService.js';
 import { postUqClearRatingThread } from '@/server/services/ratings/ratingDiscordThread.js';
@@ -354,7 +358,7 @@ async function processLevelApprove(
         rerateReason: '',
         rerateNum: '',
         previousDiffId: 0,
-        isAnnounced: false,
+        ...resolveLevelAnnouncementOnCreate(submission),
         isHidden: false,
         teamId,
         isExternallyAvailable: false,
@@ -713,7 +717,7 @@ async function approvePassSubmission(
     feelingExplanation: submission.feelingExplanation || null,
     accuracy,
     scoreV2,
-    isAnnounced: false,
+    ...resolvePassAnnouncementOnCreate(submission),
     isDeleted: false,
     isDuplicate: duplicateGuess.markNewPass,
     isWrongJudgement: isWrongJudgementFromChart(judgementData, level),

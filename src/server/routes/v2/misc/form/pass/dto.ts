@@ -1,6 +1,10 @@
 import { sanitizeFeelingExplanation, sanitizePassDetails, sanitizeTextInput, validateDateInput, validateFloatInput } from '../shared/sanitize.js';
 import { cleanVideoUrl } from '../shared/videoUrl.js';
 import { formError } from '../shared/errors.js';
+import {
+  AnnouncementDelayError,
+  readAnnouncementRequestFromBody,
+} from '@/misc/utils/pass/announcementDelay.js';
 import { sanitizeJudgements } from '@/misc/utils/pass/SanitizeJudgements.js';
 import {
   deriveKeyFlags,
@@ -34,6 +38,9 @@ export interface PassFormSanitised {
   isXPerfectMode: boolean;
   isXPerfectCombined: boolean;
   judgements: ReturnType<typeof sanitizeJudgements>;
+  skipAnnouncement: boolean;
+  announceAt: Date | null;
+  hasAnnouncementRequest: boolean;
 }
 
 function asBool(v: unknown): boolean {
@@ -119,6 +126,19 @@ export function parseAndSanitizePassForm(body: Record<string, unknown>): PassFor
 
   const judgements = sanitizeJudgements(body);
 
+  let skipAnnouncement = false;
+  let announceAt: Date | null = null;
+  let hasAnnouncementRequest = false;
+  try {
+    const request = readAnnouncementRequestFromBody(body);
+    skipAnnouncement = request.skipAnnouncement;
+    announceAt = request.announceAt;
+    hasAnnouncementRequest = request.hasAnnouncementRequest;
+  } catch (err) {
+    const message = err instanceof AnnouncementDelayError ? err.message : 'Invalid announcement time';
+    throw formError.bad(message, { field: 'announceAt' });
+  }
+
   return {
     levelId,
     speed,
@@ -141,5 +161,8 @@ export function parseAndSanitizePassForm(body: Record<string, unknown>): PassFor
     isXPerfectMode,
     isXPerfectCombined,
     judgements,
+    skipAnnouncement,
+    announceAt,
+    hasAnnouncementRequest,
   };
 }

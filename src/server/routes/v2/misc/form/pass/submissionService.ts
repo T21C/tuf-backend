@@ -170,6 +170,8 @@ export async function createPassSubmission(
         status: 'pending',
         assignedPlayerId: !sanitized.passerRequest ? sanitized.passerId : null,
         userId,
+        skipAnnouncement: sanitized.skipAnnouncement,
+        announceAt: sanitized.announceAt,
       },
       { transaction },
     );
@@ -384,6 +386,12 @@ export async function updatePassSubmission(
         is12K: sanitized.is12K,
         is16K: sanitized.is16K,
         isNoHoldTap: sanitized.isNoHoldTap,
+        ...(sanitized.hasAnnouncementRequest
+          ? {
+              skipAnnouncement: sanitized.skipAnnouncement,
+              announceAt: sanitized.announceAt,
+            }
+          : {}),
       },
       { transaction },
     );
@@ -480,6 +488,8 @@ function flattenEditorPassPayload(
     lPerfect: nested.lPerfect ?? body.lPerfect,
     lateSingle: nested.lateSingle ?? body.lateSingle,
     lateDouble: nested.lateDouble ?? body.lateDouble,
+    skipAnnouncement: body.skipAnnouncement,
+    announceAt: body.announceAt,
   };
 }
 

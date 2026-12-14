@@ -9,7 +9,15 @@ const sequelize = getSequelizeForModelGroup('passes');
 type PassAttributes = IPass;
 type PassCreationAttributes = Optional<
   PassAttributes,
-  'id' | 'createdAt' | 'updatedAt' | 'isWrongJudgement' | 'isDuplicateOverridden' | 'likes'
+  | 'id'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'isWrongJudgement'
+  | 'isDuplicateOverridden'
+  | 'likes'
+  | 'announceAt'
+  | 'announcementHold'
+  | 'announcementScheduledBy'
 >;
 
 class Pass
@@ -41,6 +49,9 @@ class Pass
   declare isHidden: boolean | null;
   declare isDeleted: boolean | null;
   declare isAnnounced: boolean | null;
+  declare announceAt: Date | null;
+  declare announcementHold: boolean;
+  declare announcementScheduledBy: string | null;
   declare isDuplicate: boolean | null;
   declare isDuplicateOverridden: boolean;
   declare isAdofaiV2: boolean | null;
@@ -199,6 +210,28 @@ Pass.init(
       allowNull: true,
       defaultValue: false,
     },
+    announceAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+      comment: 'Requested Discord announcement time',
+    },
+    announcementHold: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      comment: 'True while waiting in the delayed announcement list',
+    },
+    announcementScheduledBy: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      defaultValue: null,
+      references: {
+        model: 'users',
+        key: 'id',
+      },
+      comment: 'Admin who moved this pass onto the delayed announcement list',
+    },
     isDuplicate: {
       type: DataTypes.BOOLEAN,
       allowNull: true,
@@ -273,6 +306,7 @@ Pass.init(
       {fields: ['scoreV2']},
       {fields: ['accuracy']},
       {fields: ['adofaiVersion']},
+      {fields: ['announcementHold', 'announceAt']},
       //{fields: ['isHidden']},
     ],
   },

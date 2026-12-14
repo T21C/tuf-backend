@@ -182,7 +182,12 @@ export async function runPassAnnouncementJob(requestedIds: number[]): Promise<vo
         passIds: noDestinationIds,
       });
       await Pass.update(
-        { isAnnounced: true },
+        {
+          isAnnounced: true,
+          announcementHold: false,
+          announceAt: null,
+          announcementScheduledBy: null,
+        },
         { where: { id: { [Op.in]: noDestinationIds }, isAnnounced: false } },
       );
       await AnnouncementJobService.markItemsSkipped('pass', noDestinationIds);

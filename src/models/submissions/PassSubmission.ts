@@ -33,6 +33,8 @@ class PassSubmission extends BaseModel {
   declare title: string | null;
   declare rawTime: Date | null;
   declare userId: string | null;
+  declare announceAt: Date | null;
+  declare skipAnnouncement: boolean;
   // Virtual fields from associations
   declare assignedPlayer?: Player;
   declare passerPlayer?: Player;
@@ -190,6 +192,18 @@ PassSubmission.init(
         model: 'users',
         key: 'id',
       },
+    },
+    announceAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+      comment: 'Submitter-requested Discord announcement time',
+    },
+    skipAnnouncement: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      comment: 'Submitter asked not to announce this clear',
     },
   },
   {

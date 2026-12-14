@@ -57,6 +57,7 @@ class Level
   declare curationBlockedByCreator: boolean;
   declare previousDiffId: number;
   declare isAnnounced: boolean;
+  declare announceAt: Date | null;
   declare isDeleted: boolean;
   declare createdAt: Date;
   declare updatedAt: Date;
@@ -231,6 +232,12 @@ Level.init(
       type: DataTypes.BOOLEAN,
       allowNull: false,
       defaultValue: false,
+    },
+    announceAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+      comment: 'Requested Discord announcement time for the first NEW post',
     },
     isDeleted: {
       type: DataTypes.BOOLEAN,
@@ -410,6 +417,7 @@ Level.init(
       {fields: [{name: 'artist', length: 255}]},
       {name: 'idx_levels_file_id', fields: ['fileId']},
       {name: 'idx_levels_diff_visibility_duration', fields: ['diffId', 'isDeleted', 'isHidden', 'levelLengthInMs']},
+      {name: 'levels_announce_at', fields: ['announceAt']},
     ],
   },
 );

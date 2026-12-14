@@ -213,6 +213,11 @@ async function recomputeRequestStatus(
 }
 
 export const AnnouncementJobService = {
+  async isItemOnConveyor(kind: AnnouncementKind, itemId: number): Promise<boolean> {
+    const members = await redis.sMembers(conveyorKey(kind));
+    return members.some((member) => Number(member) === itemId);
+  },
+
   async createOrMergeRequest(options: {
     kind: AnnouncementKind;
     itemIds: number[];
