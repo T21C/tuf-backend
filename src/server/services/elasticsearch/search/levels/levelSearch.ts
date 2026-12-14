@@ -312,7 +312,7 @@ export async function searchRatingQueueLevelIds(
 ): Promise<number[]> {
   return searchIndexedQueueLevelIds(
     query,
-    { deletedFilter: 'hide', toRate: true },
+    { deletedFilter: 'hide', toRate: true, ratingAverageDifficulty: true },
     filters,
     'searchRatingQueueLevelIds',
   );
@@ -459,7 +459,30 @@ const BASESCORE_SORT_SCRIPT = `
   return 0;
 `.trim();
 
-async function getLevelSortOptions(sort?: string): Promise<any[]> {
+/**
+ * Rating-queue difficulty order. Manager average, then community average.
+ * Missing or unknown averages sort last in either direction.
+ */
+const RATING_AVERAGE_DIFFICULTY_SORT_SCRIPT = `
+  if (doc['rating.averageDifficultyId'].size() != 0) {
+    String managerKey = Integer.toString((int) doc['rating.averageDifficultyId'].value);
+    if (params.difficultySortOrderById.containsKey(managerKey)) {
+      return params.difficultySortOrderById.get(managerKey);
+    }
+  }
+  if (doc['rating.communityDifficultyId'].size() != 0) {
+    String communityKey = Integer.toString((int) doc['rating.communityDifficultyId'].value);
+    if (params.difficultySortOrderById.containsKey(communityKey)) {
+      return params.difficultySortOrderById.get(communityKey);
+    }
+  }
+  return params.missingPrimaryDifficultySortKey;
+`.trim();
+
+async function getLevelSortOptions(
+  sort?: string,
+  options?: { ratingAverageDifficulty?: boolean },
+): Promise<any[]> {
   const direction = sort?.split('_').pop() === 'ASC' ? 'asc' : 'desc';
   const sortKey = sort?.split('_').slice(0, -1).join('_');
 
@@ -468,6 +491,25 @@ async function getLevelSortOptions(sort?: string): Promise<any[]> {
       return [{ id: direction }];
     case 'DIFF': {
       const difficultySortOrderById = await getDifficultySortOrderByDiffId();
+      if (options?.ratingAverageDifficulty) {
+        const missingPrimaryDifficultySortKey = direction === 'asc' ? 2147483647 : -2147483648;
+        return [
+          {
+            _script: {
+              type: 'number',
+              order: direction,
+              script: {
+                source: RATING_AVERAGE_DIFFICULTY_SORT_SCRIPT,
+                params: {
+                  difficultySortOrderById,
+                  missingPrimaryDifficultySortKey,
+                },
+              },
+            },
+          },
+          { id: 'desc' },
+        ];
+      }
       const missingAverageDifficultySortKey = 0;
       const unknownAverageDifficultySortKey = -2147483648;
       return [
@@ -548,6 +590,7 @@ export async function orderLevelIds(
   sortKey: LevelQueueSort,
   order: RatingQueueOrder,
   seed?: number | null,
+  options?: { ratingAverageDifficulty?: boolean },
 ): Promise<{ ids: number[]; seed?: number }> {
   const unique = [...new Set(levelIds)].filter((id) => id != null && id > 0);
   if (sortKey === 'RANDOM' && unique.length === 0) {
@@ -559,7 +602,7 @@ export async function orderLevelIds(
 
   const capped = unique.slice(0, LEVEL_ID_FILTER_CAP);
   const overflow = unique.slice(LEVEL_ID_FILTER_CAP);
-  const sort = await getLevelSortOptions(`${sortKey}_${order}`);
+  const sort = await getLevelSortOptions(`${sortKey}_${order}`, options);
   let resolvedSeed: number | undefined;
   let query: any = {
     bool: {
