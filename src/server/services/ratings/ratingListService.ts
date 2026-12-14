@@ -688,6 +688,7 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
       levelSortKey,
       params.order,
       params.seed,
+      { ratingAverageDifficulty: true },
     );
     pageRatings = orderRowsByLevelIds(pageRatings, ordered.ids, (row) => row.levelId);
     total = pageRatings.length;
@@ -711,6 +712,7 @@ async function fetchRatingListPageInternal(params: RatingListQuery): Promise<Rat
         levelSortKey,
         params.order,
         params.seed,
+        { ratingAverageDifficulty: true },
       );
       results = orderRowsByLevelIds(results, ordered.ids, (row) => Number(row.levelId));
       levelSortSeed = ordered.seed;

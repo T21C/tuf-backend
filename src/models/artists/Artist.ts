@@ -12,6 +12,7 @@ export {
   ARTIST_VERIFICATION_STATES,
   isArtistGenAiStance,
   isArtistVerificationState,
+  isDisplayedArtistGenAiStance,
   isRestrictingArtistGenAiStance,
   parseArtistGenAiConditions,
   parseArtistGenAiStance,

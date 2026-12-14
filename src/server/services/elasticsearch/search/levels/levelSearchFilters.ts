@@ -172,19 +172,28 @@ export async function buildLevelSearchFilters(
 
   if (filters.pguRange || filters.specialDifficulties?.length > 0) {
     const difficultyConditions = [];
+    // Rating queue charts are still unranked. Match the live manager and community averages.
+    const matchDifficultyIds = (ids: number[]) => (
+      filters.ratingAverageDifficulty
+        ? boolShould(1, [
+            termsField('rating.averageDifficultyId', ids),
+            termsField('rating.communityDifficultyId', ids),
+          ])
+        : termsField('diffId', ids)
+    );
 
     if (filters.pguRange) {
       const { from, to } = filters.pguRange;
       const pguIds = await resolveDifficultyRange(from, to);
       if (pguIds.length > 0) {
-        difficultyConditions.push(termsField('diffId', pguIds));
+        difficultyConditions.push(matchDifficultyIds(pguIds));
       }
     }
 
     if (filters.specialDifficulties?.length > 0) {
       const specialIds = await resolveSpecialDifficulties(filters.specialDifficulties);
       if (specialIds.length > 0) {
-        difficultyConditions.push(termsField('diffId', specialIds));
+        difficultyConditions.push(matchDifficultyIds(specialIds));
       }
     }
 

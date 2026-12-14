@@ -40,5 +40,6 @@ describe('genAiAcknowledgementMissing', () => {
     assert.equal(genAiAcknowledgementMissing(['none', 'declined'], false), true);
     assert.equal(genAiAcknowledgementMissing(['conditional'], true), false);
     assert.equal(genAiAcknowledgementMissing(['none'], false), false);
+    assert.equal(genAiAcknowledgementMissing(['allowed'], false), false);
   });
 });
