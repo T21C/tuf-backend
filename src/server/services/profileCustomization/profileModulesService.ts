@@ -30,13 +30,14 @@ function storedFromPiece(payload: unknown): ProfileModulesDocument | null {
 
 async function resolveFavoriteItems(
   document: ProfileModulesDocument | null,
+  viewerUserId?: string | null,
 ): Promise<Record<string, {items: HydratedFavoriteItem[]}>> {
   if (!document) return {};
   const resolved: Record<string, {items: HydratedFavoriteItem[]}> = {};
   for (const mod of document.modules) {
     if (mod.type !== 'favorite') continue;
     const items = collectFavoriteItems({version: 1, modules: [mod]});
-    resolved[mod.id] = {items: await hydrateFavoriteItems(items)};
+    resolved[mod.id] = {items: await hydrateFavoriteItems(items, viewerUserId)};
   }
   return resolved;
 }
@@ -44,10 +45,11 @@ async function resolveFavoriteItems(
 export async function getProfileModulesApiPayload(
   entityKind: ProfileEntityKind,
   entityId: number,
+  viewerUserId?: string | null,
 ): Promise<ProfileModulesApiPayload> {
   const piece = await getPieceForEntity(entityKind, entityId, 'profile_modules');
   const profileModules = storedFromPiece(piece?.payload ?? null);
-  const profileModulesResolved = await resolveFavoriteItems(profileModules);
+  const profileModulesResolved = await resolveFavoriteItems(profileModules, viewerUserId);
   return {profileModules, profileModulesResolved};
 }
 
@@ -109,6 +111,6 @@ export async function saveProfileModulesForEntity(opts: {
     'profile_modules',
     next as unknown as Record<string, unknown>,
   );
-  const profileModulesResolved = await resolveFavoriteItems(next);
+  const profileModulesResolved = await resolveFavoriteItems(next, userId);
   return {profileModules: next, profileModulesResolved};
 }

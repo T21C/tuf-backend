@@ -68,7 +68,10 @@ import {
   profileNoteLimiter,
   viewerNoteForProfile,
 } from '@/server/services/notifications/profileNoteHttp.js';
-import { resolveFollowingLeaderboardFilter } from '@/server/services/notifications/FollowService.js';
+import {
+  attachViewerFollowFlags,
+  resolveFollowingLeaderboardFilter,
+} from '@/server/services/notifications/FollowService.js';
 import { youtubeChannelService } from '@/server/services/accounts/YouTubeChannelService.js';
 import {
   clearBannerPresetForEntity,
@@ -329,12 +332,13 @@ router.get(
         getCreatorMaxFields(),
       ]);
 
-      const resultsWithRank = hits.map((doc: any, i: number) => ({
+      const ranked = hits.map((doc: any, i: number) => ({
         ...doc,
         // Positional rank is fine here because the creator leaderboard does not have
         // a globally-sticky metric like player rankedScore — every sort is a real sort.
         rank: effectiveOffset + i + 1,
       }));
+      const resultsWithRank = await attachViewerFollowFlags(ranked, 'creator', req.user?.id);
 
       return res.json({
         count: total,
@@ -451,9 +455,11 @@ router.get(
         return res.json({ found: false, reason: 'filtered-out' });
       }
 
+      const locatedResults = await attachViewerFollowFlags(located.hits, 'creator', req.user?.id);
+
       if (located.mode === 'page') {
         return res.json({
-          results: located.hits,
+          results: locatedResults,
           hasMore: located.hasMore,
           cursor: located.cursor,
         });
@@ -464,7 +470,7 @@ router.get(
         index: located.index,
         total: located.total,
         startIndex: located.startIndex,
-        results: located.hits,
+        results: locatedResults,
         hasBefore: located.hasBefore,
         hasAfter: located.hasAfter,
         beforeCursor: located.beforeCursor,
@@ -1193,7 +1199,7 @@ router.get(
         assemblePresentationForCreator(id),
         followFieldsForProfile('creator', id, req.user?.id),
         viewerNoteForProfile('creator', id, req.user?.id),
-        getProfileModulesApiPayload('creator', id),
+        getProfileModulesApiPayload('creator', id, req.user?.id),
       ]);
 
       const placementService = PlacementUtilizationService.getInstance();

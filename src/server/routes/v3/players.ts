@@ -82,6 +82,7 @@ import {
   viewerNoteForProfile,
 } from '@/server/services/notifications/profileNoteHttp.js';
 import {
+  attachViewerFollowFlags,
   parseFollowingQueryParam,
   resolveFollowingLeaderboardFilter,
 } from '@/server/services/notifications/FollowService.js';
@@ -325,7 +326,11 @@ router.get(
       // filter" instead of the global rank. Batched parallel count queries are cheap
       // enough (≤ page size, default 30) that we always use them.
       const rankedScoreRanks = await getRankedScoreRanksForHits(hits);
-      const resultsWithRank = withPlayerRanks(hits, rankedScoreRanks);
+      const resultsWithRank = await attachViewerFollowFlags(
+        withPlayerRanks(hits, rankedScoreRanks),
+        'player',
+        req.user?.id,
+      );
 
       return res.json({
         count: total,
@@ -451,7 +456,11 @@ router.get(
       }
 
       const ranks = await getRankedScoreRanksForHits(located.hits);
-      const results = withPlayerRanks(located.hits, ranks);
+      const results = await attachViewerFollowFlags(
+        withPlayerRanks(located.hits, ranks),
+        'player',
+        req.user?.id,
+      );
 
       if (located.mode === 'page') {
         return res.json({
@@ -545,6 +554,7 @@ router.get(
     prefix: 'v3:players:leaderboard-history',
     varyByQuery: ['date', 'metric', 'order', 'query', 'offset', 'limit', 'scoringVersion'],
     tags: ['leaderboard-history'],
+    bypassForAuth: true,
     skipIf: (req) => parseFollowingQueryParam(req.query.following),
   }),
   ApiDoc({
@@ -630,7 +640,11 @@ router.get(
         playerIdsMode: followingFilter.active && followingFilter.mode === 'hide' ? 'exclude' : undefined,
       });
 
-      const results = await hydrateHistoricalLeaderboardPlayers(board.results);
+      const results = await attachViewerFollowFlags(
+        await hydrateHistoricalLeaderboardPlayers(board.results),
+        'player',
+        req.user?.id,
+      );
 
       return res.json({
         count: board.count,
@@ -834,7 +848,7 @@ router.get(
           followFieldsForProfile('player', id, user?.id),
           viewerNoteForProfile('player', id, user?.id),
           getPeakRankedScoreRank({ playerId: id }),
-          getProfileModulesApiPayload('player', id),
+          getProfileModulesApiPayload('player', id, user?.id),
         ]);
 
       const placementService = PlacementUtilizationService.getInstance();

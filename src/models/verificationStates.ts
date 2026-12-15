@@ -90,11 +90,6 @@ export function isRestrictingArtistGenAiStance(value: unknown): boolean {
   return value === 'conditional' || value === 'declined';
 }
 
-/** Stances that render a chip next to the artist name. `none` stays invisible. */
-export function isDisplayedArtistGenAiStance(value: unknown): boolean {
-  return value === 'allowed' || value === 'conditional' || value === 'declined';
-}
-
 export const ARTIST_GEN_AI_CONDITIONS_MAX_CHARS = 2000;
 
 /** Trimmed text, empty as null. Over-length strings return null so the caller can 400. */

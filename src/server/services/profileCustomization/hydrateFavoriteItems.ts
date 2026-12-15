@@ -18,6 +18,7 @@ import {
 } from '@/misc/utils/profileModules/index.js';
 import {maskStellarPublicEsDoc} from '@/misc/utils/subscriptions/tufStellarPublicGate.js';
 import {fetchCreatorsForBulkIndex} from '@/server/services/elasticsearch/fetching/creatorFetch.js';
+import {attachViewerFollowFlags} from '@/server/services/notifications/FollowService.js';
 
 export type HydratedFavoriteItem = {
   kind: FavoriteItemKind;
@@ -57,7 +58,10 @@ function packLinkCodesOf(items: FavoriteItem[]): string[] {
   ];
 }
 
-export async function hydrateFavoriteItems(items: FavoriteItem[]): Promise<HydratedFavoriteItem[]> {
+export async function hydrateFavoriteItems(
+  items: FavoriteItem[],
+  viewerUserId?: string | null,
+): Promise<HydratedFavoriteItem[]> {
   if (!items.length) return [];
 
   const passIds = idsOfKind(items, 'pass');
@@ -219,7 +223,20 @@ export async function hydrateFavoriteItems(items: FavoriteItem[]): Promise<Hydra
   for (const prepared of creatorDocs) {
     const data = maskStellarPublicEsDoc(prepared.document);
     if (!data || isFavoriteCreatorHidden(data)) continue;
-    creatorById.set(Number(prepared.id), data);
+    creatorById.set(Number(prepared.id), {...data, id: data.id ?? prepared.id});
+  }
+
+  const [flaggedPlayers, flaggedCreators] = await Promise.all([
+    attachViewerFollowFlags([...playerById.values()], 'player', viewerUserId),
+    attachViewerFollowFlags([...creatorById.values()], 'creator', viewerUserId),
+  ]);
+  for (const row of flaggedPlayers) {
+    const id = Number(row.id);
+    if (Number.isInteger(id)) playerById.set(id, row);
+  }
+  for (const row of flaggedCreators) {
+    const id = Number(row.id);
+    if (Number.isInteger(id)) creatorById.set(id, row);
   }
 
   const out: HydratedFavoriteItem[] = [];

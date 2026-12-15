@@ -138,6 +138,46 @@ export async function listFollowedTargetIds(
   return ids;
 }
 
+export async function attachViewerFollowFlags<T extends {id?: unknown}>(
+  rows: T[],
+  targetType: UserFollowTargetType,
+  viewerUserId?: string | null,
+): Promise<Array<T & {isFollowing: boolean; notifyLevel: FollowNotifyLevel | null}>> {
+  if (rows.length === 0) return [];
+
+  const ids: number[] = [];
+  for (const row of rows) {
+    const id = Number(row.id);
+    if (Number.isInteger(id) && id > 0) ids.push(id);
+  }
+
+  const flags = new Map<number, FollowNotifyLevel>();
+  if (viewerUserId && ids.length > 0) {
+    const found = await UserFollow.findAll({
+      attributes: ['targetId', 'notifyLevel'],
+      where: {
+        userId: viewerUserId,
+        targetType,
+        targetId: {[Op.in]: ids},
+      },
+    });
+    for (const row of found) {
+      const id = Number(row.targetId);
+      if (!Number.isInteger(id)) continue;
+      flags.set(id, row.notifyLevel === 'none' ? 'none' : 'all');
+    }
+  }
+
+  return rows.map((row) => {
+    const notifyLevel = flags.get(Number(row.id)) ?? null;
+    return {
+      ...row,
+      isFollowing: notifyLevel != null,
+      notifyLevel,
+    };
+  });
+}
+
 export type FollowingLeaderboardFilter =
   | {active: false}
   | {active: true; unauthorized: true}
