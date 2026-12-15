@@ -345,7 +345,7 @@ router.get(
     operationId: 'getPassCalculatorPlayerContext',
     summary: 'Player context for pass score calculator',
     description:
-      'Best pass on this level for a player, plus their top-20 best-per-level scores for ranked impact preview.',
+      'Best pass on this level for a player, plus their top-20 best-per-level scores for ranked impact preview. A banned player is returned only to the signed-in owner of that player, so the calculator does not depend on a public profile.',
     tags: ['Passes'],
     security: ['bearerAuth'],
     params: { levelId: { description: 'Level ID', schema: { type: 'string' } } },
@@ -379,7 +379,12 @@ router.get(
       }
 
       const player = await Player.findByPk(playerId);
-      if (!player || player.isBanned) {
+      if (!player) {
+        return res.status(404).json({ error: 'Player not found' });
+      }
+      const requesterPlayerId = Number(req.user?.playerId);
+      const isOwnPlayer = Number.isFinite(requesterPlayerId) && requesterPlayerId === player.id;
+      if (player.isBanned && !isOwnPlayer) {
         return res.status(404).json({ error: 'Player not found' });
       }
 
