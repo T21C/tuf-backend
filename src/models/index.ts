@@ -51,7 +51,7 @@ import DirectiveAction from './announcements/DirectiveAction.js';
 import RateLimit from './auth/RateLimit.js';
 import LevelSearchView from './levels/LevelSearchView.js';
 import AuditLog from './admin/AuditLog.js';
-import {CurationType, Curation, CurationSchedule, CurationRating, CurationRatingDetail, CurationAnnouncementQueue} from './curations/index.js';
+import {CurationType, Curation, CurationSchedule, CurationRating, CurationRatingDetail, CurationAnnouncementQueue, CurationReference} from './curations/index.js';
 import {LevelPack, LevelPackItem} from './packs/index.js';
 import {
   BadgeDefinition,
@@ -205,6 +205,7 @@ export const db = {
     CurationRating,
     CurationRatingDetail,
     CurationAnnouncementQueue,
+    CurationReference,
     LevelPack,
     LevelPackItem,
     BadgeDefinition,
