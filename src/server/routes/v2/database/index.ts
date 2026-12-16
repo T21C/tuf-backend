@@ -5,6 +5,7 @@ import playerRoutes from './players.js';
 import leaderboardRoutes from './leaderboard.js';
 import difficultyRoutes from './difficulties/index.js';
 import referenceRoutes from './references.js';
+import curationReferenceRoutes from './curationReferences.js';
 import statisticsRoutes from './statistics.js';
 import creatorRoutes from './creators.js';
 import artistsRoutes from './artists.js';
@@ -22,6 +23,7 @@ export default function createDatabaseRouter(): Router {
   router.use('/leaderboard', leaderboardRoutes);
   router.use('/difficulties', difficultyRoutes);
   router.use('/references', referenceRoutes);
+  router.use('/curation-references', curationReferenceRoutes);
   router.use('/statistics', statisticsRoutes);
   router.use('/creators', creatorRoutes);
   router.use('/artists', artistsRoutes);

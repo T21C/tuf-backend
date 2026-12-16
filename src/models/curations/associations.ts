@@ -1,6 +1,7 @@
 import CurationType from './CurationType.js';
 import Curation from './Curation.js';
 import CurationCurationType from './CurationCurationType.js';
+import CurationReference from './CurationReference.js';
 import CurationSchedule from './CurationSchedule.js';
 import CurationRating from './CurationRating.js';
 import CurationRatingDetail from './CurationRatingDetail.js';
@@ -91,6 +92,34 @@ export function initializeCurationsAssociations() {
   CurationAnnouncementQueue.belongsTo(Level, {
     foreignKey: 'levelId',
     as: 'level',
+    onDelete: 'CASCADE',
+    onUpdate: 'CASCADE',
+  });
+
+  CurationReference.belongsTo(CurationType, {
+    foreignKey: 'curationTypeId',
+    as: 'curationType',
+    onDelete: 'CASCADE',
+    onUpdate: 'CASCADE',
+  });
+
+  CurationType.hasMany(CurationReference, {
+    foreignKey: 'curationTypeId',
+    as: 'references',
+    onDelete: 'CASCADE',
+    onUpdate: 'CASCADE',
+  });
+
+  CurationReference.belongsTo(Level, {
+    foreignKey: 'levelId',
+    as: 'level',
+    onDelete: 'CASCADE',
+    onUpdate: 'CASCADE',
+  });
+
+  Level.hasMany(CurationReference, {
+    foreignKey: 'levelId',
+    as: 'curationReferences',
     onDelete: 'CASCADE',
     onUpdate: 'CASCADE',
   });
