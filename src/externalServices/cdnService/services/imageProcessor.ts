@@ -5,6 +5,7 @@ import type { Metadata, Sharp } from 'sharp';
 import gifResize from '@gumlet/gif-resize';
 import { Animation, ImageType as ImageScriptType } from 'imagescript';
 import { IMAGE_TYPES, ImageType } from '../config.js';
+import { isAnimatedPngBuffer } from '@/misc/utils/data/animatedPng.js';
 
 // libvips otherwise uses every core; keep image work inside the CDN cgroup with pack 7z.
 sharp.concurrency(2);
@@ -81,41 +82,47 @@ function metaForVariant(
     };
 }
 
-/** PROFILE GIF: variant keys use `original_animated`, `large_animated`, … and `original_static`, … (no extension in URL segment). */
-async function processProfileGifAnimatedAndStatic(
+async function resizeAnimatedPng(
+    source: Animation,
+    width: number,
+    height: number,
+): Promise<Buffer> {
+    const resized = source.clone();
+    resized.resize({ width, height, fit: 'inside' });
+    return Buffer.from(await resized.encodeAPNG());
+}
+
+/** PROFILE animated GIF/APNG: `original_animated`, `large_animated`, … and `original_static`, … */
+async function processProfileAnimatedAndStatic(
     filePath: string,
     fileId: string,
     outputDirectory: string,
     imageConfig: (typeof IMAGE_TYPES)['PROFILE'],
+    animatedBuffer: Buffer,
+    resizeAnimated: (width: number, height: number) => Promise<Buffer>,
 ): Promise<Record<string, { path: string; mimeType: string }>> {
     const processedFiles: Record<string, { path: string; mimeType: string }> = {};
-    const gifBuffer = await fs.promises.readFile(filePath);
     const meta = await sharp(filePath).metadata();
     const innerW = meta.width ?? 0;
     const innerH = meta.height ?? 0;
-    const gifExt = path.extname(filePath) || '.gif';
+    const animExt = path.extname(filePath) || '.png';
 
     for (const [size, dimensions] of Object.entries(imageConfig.sizes)) {
         const animKey = size === 'original' ? 'original_animated' : `${size}_animated`;
+        const outputPath = path.join(outputDirectory, `${animKey}${animExt}`);
         if (size === 'original') {
-            const outputPath = path.join(outputDirectory, `${animKey}${gifExt}`);
             await fs.promises.copyFile(filePath, outputPath);
             processedFiles[animKey] = metaForVariant(imageConfig.name, fileId, filePath, animKey);
             continue;
         }
 
-        const outputPath = path.join(outputDirectory, `${animKey}${gifExt}`);
         const dw = dimensions.width;
         const dh = dimensions.height;
 
         if (innerW > 0 && innerH > 0 && innerW <= dw && innerH <= dh) {
             await fs.promises.copyFile(filePath, outputPath);
         } else {
-            const resized = await gifResize({
-                width: dw,
-                height: dh,
-                stretch: false
-            })(gifBuffer);
+            const resized = await resizeAnimated(dw, dh);
             await fs.promises.writeFile(outputPath, resized);
         }
 
@@ -133,7 +140,7 @@ async function processProfileGifAnimatedAndStatic(
         const outputPath = path.join(outputDirectory, outBasename);
         const dw = dimensions.width;
         const dh = dimensions.height;
-        const staticFrame = sharp(filePath, { animated: true, pages: 1 }).resize(dw, dh, {
+        const staticFrame = sharp(animatedBuffer, { animated: true, pages: 1 }).resize(dw, dh, {
             fit: 'inside',
             withoutEnlargement: true,
         });
@@ -145,16 +152,6 @@ async function processProfileGifAnimatedAndStatic(
     }
 
     return processedFiles;
-}
-
-/** PNG files with an acTL chunk (APNG), including those stored with a `.png` extension. */
-function isAnimatedPng(buffer: Buffer): boolean {
-    try {
-        const info = ImageScriptType.info(buffer);
-        return info?.format === 'png' && info.frameCount > 1;
-    } catch {
-        return false;
-    }
 }
 
 /**
@@ -189,9 +186,7 @@ async function processAnimatedPng(
             await fs.promises.copyFile(filePath, outputPath);
         } else {
             source ??= await Animation.decode(pngBuffer);
-            const resized = source.clone();
-            resized.resize({ width: dw, height: dh, fit: 'inside' });
-            const encoded = await resized.encodeAPNG();
+            const encoded = await resizeAnimatedPng(source, dw, dh);
             await fs.promises.writeFile(outputPath, encoded);
         }
 
@@ -222,11 +217,18 @@ export async function processImage(
     }
 
     if (isGif && imageType === 'PROFILE') {
-        const profileGif = await processProfileGifAnimatedAndStatic(
+        const gifBuffer = await fs.promises.readFile(filePath);
+        const profileGif = await processProfileAnimatedAndStatic(
             filePath,
             fileId,
             outputDirectory,
             imageConfig as (typeof IMAGE_TYPES)['PROFILE'],
+            gifBuffer,
+            async (width, height) => Buffer.from(await gifResize({
+                width,
+                height,
+                stretch: false
+            })(gifBuffer)),
         );
         Object.assign(processedFiles, profileGif);
         return processedFiles;
@@ -267,7 +269,24 @@ export async function processImage(
 
     if (ext === '.png' || ext === '.apng') {
         const pngBuffer = await fs.promises.readFile(filePath);
-        if (isAnimatedPng(pngBuffer)) {
+        if (isAnimatedPngBuffer(pngBuffer)) {
+            if (imageType === 'PROFILE') {
+                let source: Animation | null = null;
+                const profileApng = await processProfileAnimatedAndStatic(
+                    filePath,
+                    fileId,
+                    outputDirectory,
+                    imageConfig as (typeof IMAGE_TYPES)['PROFILE'],
+                    pngBuffer,
+                    async (width, height) => {
+                        source ??= await Animation.decode(pngBuffer);
+                        return resizeAnimatedPng(source, width, height);
+                    },
+                );
+                Object.assign(processedFiles, profileApng);
+                return processedFiles;
+            }
+
             const animatedPng = await processAnimatedPng(
                 filePath,
                 pngBuffer,

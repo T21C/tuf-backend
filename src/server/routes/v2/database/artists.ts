@@ -4,6 +4,17 @@ import {Auth} from '@/server/middleware/auth.js';
 import { ApiDoc } from '@/server/middleware/apiDoc.js';
 import { standardErrorResponses404500, idParamSpec, errorResponseSchema } from '@/server/schemas/v2/database/index.js';
 import Artist, { parseArtistVerificationState, ARTIST_VERIFICATION_STATES } from '@/models/artists/Artist.js';
+import User from '@/models/auth/User.js';
+import {
+  ARTIST_STAFF_WRITE_KEYS,
+  ASSIGNED_USER_ATTRIBUTES,
+  bodyHasKeys,
+  findUserByUserOrPlayerId,
+  isSuperAdminRequest,
+  loadAssignedUser,
+  requireArtistOwnerOrAdmin,
+} from '@/misc/utils/auth/artistOwnership.js';
+import { CacheInvalidation } from '@/server/middleware/cache.js';
 import {
   ARTIST_GEN_AI_CONDITIONS_MAX_CHARS,
   ARTIST_GEN_AI_STANCES,
@@ -32,6 +43,15 @@ import { PaginationQuery } from '@/server/interfaces/models/index.js';
 const router: Router = Router();
 const artistService = ArtistService.getInstance();
 const evidenceService = EvidenceService.getInstance();
+
+function stripArtistAssignment(artistJson: Record<string, unknown>, req: Request) {
+  const userId = artistJson.userId ?? null;
+  delete artistJson.userId;
+  if (isSuperAdminRequest(req)) {
+    artistJson.userId = userId;
+  }
+  return artistJson;
+}
 
 // Get artist list (paginated, searchable, filterable by verification state)
 router.get(
@@ -292,7 +312,7 @@ router.get(
       if (relatedArtists !== undefined) {
         artistJson.relatedArtists = relatedArtists;
       }
-      return artistJson;
+      return stripArtistAssignment(artistJson, req);
     });
 
     return res.json({
@@ -369,6 +389,20 @@ router.get(
     // Add relatedArtists to the artist object
     const artistJson: any = artist.toJSON();
     artistJson.relatedArtists = relatedArtists.map(a => a.toJSON ? a.toJSON() : a);
+    const assignedUserId = artist.userId ?? null;
+    stripArtistAssignment(artistJson, req);
+
+    if (isSuperAdminRequest(req)) {
+      artistJson.user = await loadAssignedUser(assignedUserId);
+    }
+
+    if (req.user?.id && assignedUserId === req.user.id) {
+      artistJson.ownedArtists = await Artist.findAll({
+        where: {userId: req.user.id, id: {[Op.ne]: artistId}},
+        attributes: ['id', 'name', 'avatarUrl'],
+        order: [['id', 'ASC']],
+      });
+    }
 
     return res.json(artistJson);
   } catch (error) {
@@ -388,6 +422,125 @@ router.get('/:id([0-9]{1,20})/evidences', Auth.addUserToRequest(), async (req: R
     return res.status(500).json({error: 'Failed to fetch evidence'});
   }
 });
+
+router.put(
+  '/:id([0-9]{1,20})/assigned-user',
+  Auth.superAdmin(),
+  ApiDoc({
+    operationId: 'putArtistAssignedUser',
+    summary: 'Assign a user to an artist',
+    description: 'Super admin. Body: userOrPlayerId (user UUID or player id). The same user may own several artists.',
+    tags: ['Database', 'Artists'],
+    security: ['bearerAuth'],
+    params: {id: idParamSpec},
+    requestBody: {
+      description: 'userOrPlayerId',
+      schema: {type: 'object', properties: {userOrPlayerId: {type: 'string'}}, required: ['userOrPlayerId']},
+      required: true,
+    },
+    responses: {200: {description: 'Assigned user'}, ...standardErrorResponses404500},
+  }),
+  async (req: Request, res: Response) => {
+    let transaction: any;
+    try {
+      transaction = await sequelize.transaction();
+      const artistId = parseInt(req.params.id, 10);
+      const userOrPlayerId = String(req.body?.userOrPlayerId ?? '').trim();
+      if (!userOrPlayerId) {
+        await safeTransactionRollback(transaction);
+        return res.status(400).json({error: 'userOrPlayerId is required'});
+      }
+
+      const artist = await Artist.findByPk(artistId, {transaction});
+      if (!artist) {
+        await safeTransactionRollback(transaction);
+        return res.status(404).json({error: 'Artist not found'});
+      }
+
+      const user = await findUserByUserOrPlayerId(userOrPlayerId, transaction);
+      if (!user) {
+        await safeTransactionRollback(transaction);
+        return res.status(404).json({error: 'User not found'});
+      }
+
+      if (artist.userId && artist.userId !== user.id) {
+        const existing = await User.findByPk(artist.userId, {
+          attributes: ['id', 'username'],
+          transaction,
+        });
+        await safeTransactionRollback(transaction);
+        return res.status(400).json({
+          error: `Artist is already assigned to user "${existing?.username ?? artist.userId}"`,
+        });
+      }
+
+      const previousUserId = artist.userId;
+      await artist.update({userId: user.id}, {transaction});
+      await transaction.commit();
+
+      if (previousUserId && previousUserId !== user.id) {
+        await CacheInvalidation.invalidateUser(previousUserId);
+      }
+      await CacheInvalidation.invalidateUser(user.id);
+
+      const assignedUser = await User.findByPk(user.id, {
+        attributes: [...ASSIGNED_USER_ATTRIBUTES],
+      });
+      return res.json({
+        message: 'User assigned to artist successfully',
+        artist,
+        user: assignedUser,
+      });
+    } catch (error) {
+      await safeTransactionRollback(transaction);
+      logger.error('Error assigning user to artist:', error);
+      return res.status(500).json({error: 'Failed to assign user to artist'});
+    }
+  },
+);
+
+router.delete(
+  '/:id([0-9]{1,20})/assigned-user',
+  Auth.superAdmin(),
+  ApiDoc({
+    operationId: 'deleteArtistAssignedUser',
+    summary: 'Unassign the user from an artist',
+    description: 'Clears artists.userId for this artist only. Super admin.',
+    tags: ['Database', 'Artists'],
+    security: ['bearerAuth'],
+    params: {id: idParamSpec},
+    responses: {200: {description: 'User unassigned'}, ...standardErrorResponses404500},
+  }),
+  async (req: Request, res: Response) => {
+    let transaction: any;
+    try {
+      transaction = await sequelize.transaction();
+      const artist = await Artist.findByPk(req.params.id, {transaction});
+      if (!artist) {
+        await safeTransactionRollback(transaction);
+        return res.status(404).json({error: 'Artist not found'});
+      }
+
+      const previousUserId = artist.userId;
+      await artist.update({userId: null}, {transaction});
+      await transaction.commit();
+
+      if (previousUserId) {
+        await CacheInvalidation.invalidateUser(previousUserId);
+      }
+
+      return res.json({
+        message: 'User unassigned from artist successfully',
+        artist,
+        user: null,
+      });
+    } catch (error) {
+      await safeTransactionRollback(transaction);
+      logger.error('Error unassigning user from artist:', error);
+      return res.status(500).json({error: 'Failed to unassign user from artist'});
+    }
+  },
+);
 
 // Create new artist
 router.post('/', Auth.superAdmin(), upload.single('avatar'), async (req: Request, res: Response) => {
@@ -439,7 +592,7 @@ router.post('/', Auth.superAdmin(), upload.single('avatar'), async (req: Request
           req.file.originalname,
           'PROFILE'
         );
-        cdnUrl = uploadResult.urls.original;
+        cdnUrl = uploadResult.urls.original ?? uploadResult.urls.original_animated;
         uploadedFileId = getFileIdFromCdnUrl(cdnUrl);
       } catch (error: any) {
         await safeTransactionRollback(transaction);
@@ -556,9 +709,13 @@ router.post('/', Auth.superAdmin(), upload.single('avatar'), async (req: Request
 });
 
 // Update artist
-router.put('/:id([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.put('/:id([0-9]{1,20})', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   let transaction: any;
   try {
+    if (!isSuperAdminRequest(req) && bodyHasKeys(req.body, ARTIST_STAFF_WRITE_KEYS)) {
+      return res.status(403).json({error: 'Forbidden'});
+    }
+
     transaction = await sequelize.transaction();
     const artist = await Artist.findByPk(req.params.id, {transaction});
     if (!artist) {
@@ -626,7 +783,7 @@ router.put('/:id([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Res
 });
 
 // Upload avatar image to CDN
-router.post('/:id([0-9]{1,20})/avatar', Auth.superAdmin(), upload.single('avatar'), async (req: Request, res: Response) => {
+router.post('/:id([0-9]{1,20})/avatar', Auth.user(), requireArtistOwnerOrAdmin, upload.single('avatar'), async (req: Request, res: Response) => {
   try {
     if (!req.file) {
       return res.status(400).json({error: 'No file uploaded'});
@@ -652,7 +809,7 @@ router.post('/:id([0-9]{1,20})/avatar', Auth.superAdmin(), upload.single('avatar
 });
 
 // Delete avatar image
-router.delete('/:id([0-9]{1,20})/avatar', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.delete('/:id([0-9]{1,20})/avatar', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   try {
     await artistService.deleteAvatar(parseInt(req.params.id));
     return res.json({success: true});
@@ -732,6 +889,10 @@ router.post('/:id([0-9]{1,20})/merge', Auth.superAdmin(), async (req: Request, r
     return res.json({success: true});
   } catch (error) {
     await safeTransactionRollback(transaction);
+    const message = error instanceof Error ? error.message : 'Failed to merge artists';
+    if (message === 'Cannot merge artists assigned to different users') {
+      return res.status(400).json({error: message});
+    }
     logger.error('Error merging artists:', error);
     return res.status(500).json({error: 'Failed to merge artists'});
   }
@@ -787,7 +948,7 @@ router.post('/:id([0-9]{1,20})/split', Auth.superAdmin(), async (req: Request, r
 });
 
 // Add alias
-router.post('/:id([0-9]{1,20})/aliases', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.post('/:id([0-9]{1,20})/aliases', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   let transaction: any;
   try {
     transaction = await sequelize.transaction();
@@ -826,7 +987,7 @@ router.post('/:id([0-9]{1,20})/aliases', Auth.superAdmin(), async (req: Request,
 });
 
 // Delete alias
-router.delete('/:id([0-9]{1,20})/aliases/:aliasId([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.delete('/:id([0-9]{1,20})/aliases/:aliasId([0-9]{1,20})', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   try {
     const alias = await ArtistAlias.findOne({
       where: {
@@ -848,7 +1009,7 @@ router.delete('/:id([0-9]{1,20})/aliases/:aliasId([0-9]{1,20})', Auth.superAdmin
 });
 
 // Add link
-router.post('/:id([0-9]{1,20})/links', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.post('/:id([0-9]{1,20})/links', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   let transaction: any;
   try {
     transaction = await sequelize.transaction();
@@ -887,7 +1048,7 @@ router.post('/:id([0-9]{1,20})/links', Auth.superAdmin(), async (req: Request, r
 });
 
 // Delete link
-router.delete('/:id([0-9]{1,20})/links/:linkId([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.delete('/:id([0-9]{1,20})/links/:linkId([0-9]{1,20})', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   try {
     const link = await ArtistLink.findOne({
       where: {
@@ -909,7 +1070,7 @@ router.delete('/:id([0-9]{1,20})/links/:linkId([0-9]{1,20})', Auth.superAdmin(),
 });
 
 // Add evidence (managers only)
-router.post('/:id([0-9]{1,20})/evidences', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.post('/:id([0-9]{1,20})/evidences', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   let transaction: any;
   try {
     transaction = await sequelize.transaction();
@@ -935,7 +1096,7 @@ router.post('/:id([0-9]{1,20})/evidences', Auth.superAdmin(), async (req: Reques
 });
 
 // Upload evidence images (managers only)
-router.post('/:id([0-9]{1,20})/evidences/upload', Auth.superAdmin(), upload.array('evidence', 10), async (req: Request, res: Response) => {
+router.post('/:id([0-9]{1,20})/evidences/upload', Auth.user(), requireArtistOwnerOrAdmin, upload.array('evidence', 10), async (req: Request, res: Response) => {
   let transaction: any;
   try {
     transaction = await sequelize.transaction();
@@ -984,7 +1145,7 @@ router.post('/:id([0-9]{1,20})/evidences/upload', Auth.superAdmin(), upload.arra
 });
 
 // Update evidence (managers only) - only for external links
-router.put('/:id([0-9]{1,20})/evidences/:evidenceId([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.put('/:id([0-9]{1,20})/evidences/:evidenceId([0-9]{1,20})', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   let transaction: any;
   try {
     transaction = await sequelize.transaction();
@@ -1012,7 +1173,7 @@ router.put('/:id([0-9]{1,20})/evidences/:evidenceId([0-9]{1,20})', Auth.superAdm
 });
 
 // Delete evidence
-router.delete('/:id([0-9]{1,20})/evidences/:evidenceId([0-9]{1,20})', Auth.superAdmin(), async (req: Request, res: Response) => {
+router.delete('/:id([0-9]{1,20})/evidences/:evidenceId([0-9]{1,20})', Auth.user(), requireArtistOwnerOrAdmin, async (req: Request, res: Response) => {
   try {
     await evidenceService.deleteArtistEvidence(parseInt(req.params.evidenceId));
     return res.json({success: true});

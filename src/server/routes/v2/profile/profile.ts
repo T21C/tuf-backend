@@ -63,6 +63,7 @@ import { AccountDeletionService } from '@/server/services/accounts/AccountDeleti
 import {
   tufStellarExpiresAtActive,
 } from '@/misc/utils/subscriptions/tufStellarSubscription.js';
+import { isAnimatedPngBuffer } from '@/misc/utils/data/animatedPng.js';
 import { buildAuthProfileUser } from '@/server/services/auth/authProfileSerializer.js';
 
 const router: Router = Router();
@@ -101,6 +102,13 @@ function parseProfileAvatarMode(body: unknown): ProfileAvatarUploadMode {
 
 function isGifAvatarFile(file: Express.Multer.File): boolean {
   return file.mimetype === 'image/gif' || /\.gif$/i.test(file.originalname || '');
+}
+
+/** GIF by name/MIME, or APNG by PNG acTL chunk (APNG is usually uploaded as `.png`). */
+function isAnimatedAvatarFile(file: Express.Multer.File): boolean {
+  if (isGifAvatarFile(file)) return true;
+  if (file.mimetype === 'image/apng' || /\.apng$/i.test(file.originalname || '')) return true;
+  return isAnimatedPngBuffer(file.buffer);
 }
 
 // Get current user profile
@@ -495,7 +503,7 @@ router.post(
     operationId: 'postProfileAvatar',
     summary: 'Upload avatar',
     description:
-      'Multipart: field `avatar` (image). Optional `avatarMode`: `static` (default) = cropped/processed upload (JPEG or GIF, e.g. client-cropped animated GIF); `animated` = raw GIF only, no client-side crop.',
+      'Multipart: field `avatar` (image). Optional `avatarMode`: `static` (default) = cropped/processed upload (JPEG or animated GIF/APNG); `animated` = raw GIF or APNG only, no client-side crop.',
     tags: ['Profile'],
     security: ['bearerAuth'],
     requestBody: { description: 'Multipart form: avatar (file), avatarMode (optional: static | animated)', required: true },
@@ -522,22 +530,22 @@ router.post(
         }
 
         const avatarMode = parseProfileAvatarMode(req.body);
-        const gif = isGifAvatarFile(req.file);
-        if (gif && !tufStellarExpiresAtActive(user.tufStellarBilling?.tufStellarSubscriptionExpiresAt ?? null)) {
+        const animated = isAnimatedAvatarFile(req.file);
+        if (animated && !tufStellarExpiresAtActive(user.tufStellarBilling?.tufStellarSubscriptionExpiresAt ?? null)) {
             return res.status(403).json({
-                error: 'GIF profile pictures require active TUFStellar access',
+                error: 'Animated profile pictures require active TUFStellar access',
                 code: 'AVATAR_GIF_FORBIDDEN',
             });
         }
-        if (!GIF_ENABLED && gif) {
+        if (!GIF_ENABLED && animated) {
             return res.status(400).json({
                 error: 'Animated avatars are disabled',
                 code: 'AVATAR_ANIMATED_MODE_DISABLED',
             });
         }
-        if (avatarMode === 'animated' && !gif) {
+        if (avatarMode === 'animated' && !animated) {
             return res.status(400).json({
-                error: 'avatarMode=animated accepts GIF files only.',
+                error: 'avatarMode=animated accepts GIF or APNG files only.',
                 code: 'AVATAR_ANIMATED_MODE_GIF_ONLY',
             });
         }
@@ -558,7 +566,7 @@ router.post(
             logger.error('Error deleting old avatar from CDN:', error);
         }
 
-        const primaryAvatarUrl = gif
+        const primaryAvatarUrl = animated
             ? (result.urls.original_animated ?? result.urls.original)
             : result.urls.original;
 
@@ -567,7 +575,7 @@ router.post(
             {
                 avatarUrl: primaryAvatarUrl,
                 avatarId: result.fileId,
-                avatarIsGif: gif,
+                avatarIsGif: animated,
             },
             {where: {id: user.id}}
         );
@@ -577,7 +585,7 @@ router.post(
 
         return res.json({
             message: 'Avatar uploaded successfully',
-            avatarIsGif: gif,
+            avatarIsGif: animated,
             avatar: {
                 id: result.fileId,
                 urls: result.urls,

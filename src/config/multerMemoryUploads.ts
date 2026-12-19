@@ -12,6 +12,7 @@ export const CDN_IMAGE_MIME_TYPES: readonly string[] = [
   'image/jpeg',
   'image/jpg',
   'image/png',
+  'image/apng',
   'image/webp',
   'image/gif',
 ];

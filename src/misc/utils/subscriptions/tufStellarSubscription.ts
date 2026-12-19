@@ -40,7 +40,7 @@ export function normalizeTufStellarIconVariant(raw: unknown): TufStellarIconVari
 }
 
 /**
- * Custom profile banner uploads and animated GIF avatars (when globally enabled).
+ * Custom profile banner uploads and animated GIF/APNG avatars (when globally enabled).
  */
 export function canUseStellarProfileCustomization(
   user: UserRow | null | undefined,
@@ -58,8 +58,8 @@ export async function reconcileExpiredTufStellarAccess(user: User): Promise<void
 }
 
 /**
- * PROFILE GIF CDN layout: `…/original_animated`, `…/large_animated`, … plus `…/original_static` (PNG or JPEG).
- * When TUFStellar access is inactive, swap `_animated` ➔ `_static` on the path. Legacy GIFs used `…/original`
+ * PROFILE animated CDN layout: `…/original_animated`, `…/large_animated`, … plus `…/original_static` (PNG or JPEG).
+ * When TUFStellar access is inactive, swap `_animated` ➔ `_static` on the path. Legacy animated avatars used `…/original`
  * with `…/original_static` only — still supported here for media redirects.
  */
 export function getEffectiveAvatarDisplayUrl(

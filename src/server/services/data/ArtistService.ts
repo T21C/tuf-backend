@@ -197,6 +197,15 @@ class ArtistService {
       throw new Error('Cannot merge artist into itself');
     }
 
+    const sourceUserId = source.userId ?? null;
+    const targetUserId = target.userId ?? null;
+    if (sourceUserId && targetUserId && sourceUserId !== targetUserId) {
+      throw new Error('Cannot merge artists assigned to different users');
+    }
+    if (sourceUserId && !targetUserId) {
+      await target.update({userId: sourceUserId});
+    }
+
     // Move aliases from source to target by updating artistId
     const targetAliases = new Set(
       (target.aliases || []).map(a => this.normalizeArtistName(a.alias))
@@ -817,7 +826,7 @@ class ArtistService {
 
     // Upload to CDN
     const uploadResult = await cdnServiceInstance.uploadImage(imageFile.buffer, imageFile.originalname, 'PROFILE');
-    const cdnUrl = uploadResult.urls.original;
+    const cdnUrl = uploadResult.urls.original ?? uploadResult.urls.original_animated;
     // Update artist
     await artist.update({ avatarUrl: cdnUrl });
 

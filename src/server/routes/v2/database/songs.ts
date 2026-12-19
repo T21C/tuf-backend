@@ -27,6 +27,12 @@ import { parseSearchQuery, queryParserConfigs, extractFieldValues, extractGenera
 import { songDurationSearchWhere, songDurationTerms } from '@/server/services/data/songDurationSearch.js';
 import { PaginationQuery } from '@/server/interfaces/models/index.js';
 import {resyncSongPassDuplicates} from '@/server/services/passes/chartLinkDuplicateGuess.js';
+import {
+  SONG_STAFF_WRITE_KEYS,
+  bodyHasKeys,
+  isSuperAdminRequest,
+  requireSongOwnerOrAdmin,
+} from '@/misc/utils/auth/artistOwnership.js';
 
 
 const router: Router = Router();
@@ -786,11 +792,12 @@ router.post(
 // Update song
 router.put(
   '/:id([0-9]{1,20})',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'putSong',
     summary: 'Update song',
-    description: 'Update song name, verificationState, tufVerified, dedupeClears, extraInfo, or durationMs. A durationMs number locks that length. null unlocks it and the agreed length is filled again. Super admin.',
+    description: 'Update song name, verificationState, tufVerified, dedupeClears, extraInfo, or durationMs. A durationMs number locks that length. null unlocks it and the agreed length is filled again. Super admin or credited song owner (extraInfo only).',
     tags: ['Database', 'Songs'],
     security: ['bearerAuth'],
     params: { id: idParamSpec },
@@ -800,6 +807,10 @@ router.put(
   async (req: Request, res: Response) => {
   let transaction: any;
   try {
+    if (!isSuperAdminRequest(req) && bodyHasKeys(req.body, SONG_STAFF_WRITE_KEYS)) {
+      return res.status(403).json({error: 'Forbidden'});
+    }
+
     transaction = await sequelize.transaction();
     const song = await Song.findByPk(req.params.id, {transaction});
     if (!song) {
@@ -984,7 +995,8 @@ router.post(
 // Add alias
 router.post(
   '/:id([0-9]{1,20})/aliases',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'postSongAlias',
     summary: 'Add song alias',
@@ -1037,7 +1049,8 @@ router.post(
 // Delete alias
 router.delete(
   '/:id([0-9]{1,20})/aliases/:aliasId([0-9]{1,20})',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'deleteSongAlias',
     summary: 'Delete song alias',
@@ -1072,7 +1085,8 @@ router.delete(
 // Add link
 router.post(
   '/:id([0-9]{1,20})/links',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'postSongLink',
     summary: 'Add song link',
@@ -1125,7 +1139,8 @@ router.post(
 // Delete link
 router.delete(
   '/:id([0-9]{1,20})/links/:linkId([0-9]{1,20})',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'deleteSongLink',
     summary: 'Delete song link',
@@ -1160,7 +1175,8 @@ router.delete(
 // Add evidence (managers only)
 router.post(
   '/:id([0-9]{1,20})/evidences',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'postSongEvidence',
     summary: 'Add song evidence',
@@ -1200,7 +1216,8 @@ router.post(
 // Upload evidence images (managers only)
 router.post(
   '/:id([0-9]{1,20})/evidences/upload',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   upload.array('evidence', 10),
   ApiDoc({
     operationId: 'postSongEvidencesUpload',
@@ -1264,7 +1281,8 @@ router.post(
 // Update evidence (managers only) - only for external links
 router.put(
   '/:id([0-9]{1,20})/evidences/:evidenceId([0-9]{1,20})',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'putSongEvidence',
     summary: 'Update song evidence',
@@ -1306,7 +1324,8 @@ router.put(
 // Delete evidence
 router.delete(
   '/:id([0-9]{1,20})/evidences/:evidenceId([0-9]{1,20})',
-  Auth.superAdmin(),
+  Auth.user(),
+  requireSongOwnerOrAdmin,
   ApiDoc({
     operationId: 'deleteSongEvidence',
     summary: 'Delete song evidence',

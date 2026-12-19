@@ -30,13 +30,14 @@ type ArtistAttributes = {
   genAiStance: ArtistGenAiStance;
   genAiConditions: string | null;
   extraInfo: string | null;
+  userId: string | null;
   createdAt: Date;
   updatedAt: Date;
 };
 
 type ArtistCreationAttributes = Optional<
   ArtistAttributes,
-  'id' | 'tufVerified' | 'genAiStance' | 'genAiConditions' | 'createdAt' | 'updatedAt'
+  'id' | 'tufVerified' | 'genAiStance' | 'genAiConditions' | 'userId' | 'createdAt' | 'updatedAt'
 >;
 
 class Artist extends Model<ArtistAttributes, ArtistCreationAttributes> {
@@ -48,6 +49,7 @@ class Artist extends Model<ArtistAttributes, ArtistCreationAttributes> {
   declare genAiStance: ArtistAttributes['genAiStance'];
   declare genAiConditions: string | null;
   declare extraInfo: string | null;
+  declare userId: string | null;
   declare createdAt: Date;
   declare updatedAt: Date;
 
@@ -99,6 +101,11 @@ Artist.init(
       type: DataTypes.TEXT,
       allowNull: true,
     },
+    userId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      defaultValue: null,
+    },
     createdAt: {
       type: DataTypes.DATE,
       allowNull: false,
@@ -115,6 +122,7 @@ Artist.init(
       {fields: ['name']},
       {fields: ['verificationState']},
       {fields: ['tufVerified']},
+      {fields: ['userId']},
     ],
   },
 );
