@@ -81,6 +81,7 @@
     "geoip-lite": "^2.0.3",
     "https-proxy-agent": "^9.1.0",
     "iconv-lite": "^0.7.2",
+    "imagescript": "^4.4.2",
     "ioredis": "^6.0.0",
     "json5": "^2.2.3",
     "jsonwebtoken": "^9.0.2",

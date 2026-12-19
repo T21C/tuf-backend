@@ -3,6 +3,7 @@ import path from 'path';
 import sharp from 'sharp';
 import type { Metadata, Sharp } from 'sharp';
 import gifResize from '@gumlet/gif-resize';
+import { Animation, ImageType as ImageScriptType } from 'imagescript';
 import { IMAGE_TYPES, ImageType } from '../config.js';
 
 // libvips otherwise uses every core; keep image work inside the CDN cgroup with pack 7z.
@@ -61,7 +62,7 @@ async function writeResizedRasterVariant(
 export function mimeTypeForImageExtension(extWithDot: string): string {
     const e = extWithDot.toLowerCase();
     if (e === '.jpg' || e === '.jpeg') return 'image/jpeg';
-    if (e === '.png') return 'image/png';
+    if (e === '.png' || e === '.apng') return 'image/png';
     if (e === '.webp') return 'image/webp';
     if (e === '.gif') return 'image/gif';
     return 'image/png';
@@ -146,6 +147,60 @@ async function processProfileGifAnimatedAndStatic(
     return processedFiles;
 }
 
+/** PNG files with an acTL chunk (APNG), including those stored with a `.png` extension. */
+function isAnimatedPng(buffer: Buffer): boolean {
+    try {
+        const info = ImageScriptType.info(buffer);
+        return info?.format === 'png' && info.frameCount > 1;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Resize APNG variants with ImageScript so every frame is kept.
+ * Sharp's default PNG pipeline writes only the first frame.
+ */
+async function processAnimatedPng(
+    filePath: string,
+    pngBuffer: Buffer,
+    fileId: string,
+    outputDirectory: string,
+    imageConfig: (typeof IMAGE_TYPES)[ImageType],
+): Promise<Record<string, { path: string; mimeType: string }>> {
+    const processedFiles: Record<string, { path: string; mimeType: string }> = {};
+    const info = ImageScriptType.info(pngBuffer);
+    const innerW = info?.width ?? 0;
+    const innerH = info?.height ?? 0;
+    const pngExt = path.extname(filePath) || '.png';
+    let source: Animation | null = null;
+
+    for (const [size, dimensions] of Object.entries(imageConfig.sizes)) {
+        if (size === 'original') {
+            processedFiles[size] = metaForVariant(imageConfig.name, fileId, filePath, size);
+            continue;
+        }
+
+        const outputPath = path.join(outputDirectory, `${size}${pngExt}`);
+        const dw = dimensions.width;
+        const dh = dimensions.height;
+
+        if (innerW > 0 && innerH > 0 && innerW <= dw && innerH <= dh) {
+            await fs.promises.copyFile(filePath, outputPath);
+        } else {
+            source ??= await Animation.decode(pngBuffer);
+            const resized = source.clone();
+            resized.resize({ width: dw, height: dh, fit: 'inside' });
+            const encoded = await resized.encodeAPNG();
+            await fs.promises.writeFile(outputPath, encoded);
+        }
+
+        processedFiles[size] = metaForVariant(imageConfig.name, fileId, outputPath, size);
+    }
+
+    return processedFiles;
+}
+
 export async function processImage(
     filePath: string,
     imageType: ImageType,
@@ -208,6 +263,21 @@ export async function processImage(
         }
 
         return processedFiles;
+    }
+
+    if (ext === '.png' || ext === '.apng') {
+        const pngBuffer = await fs.promises.readFile(filePath);
+        if (isAnimatedPng(pngBuffer)) {
+            const animatedPng = await processAnimatedPng(
+                filePath,
+                pngBuffer,
+                fileId,
+                outputDirectory,
+                imageConfig,
+            );
+            Object.assign(processedFiles, animatedPng);
+            return processedFiles;
+        }
     }
 
     const metadata = await sharp(filePath).metadata();
