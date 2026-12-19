@@ -14,6 +14,10 @@ import { getClientPreferences } from '@/server/services/auth/ClientPreferenceSer
 import { youtubeChannelService } from '@/server/services/accounts/YouTubeChannelService.js';
 import { profileModulesAuthCaps } from '@/misc/utils/profileModules/catalog.js';
 import { siteLanguageForCountry } from '@/config/siteLanguages.js';
+import {
+  artistOwnershipFields,
+  loadOwnedArtistIds,
+} from '@/misc/utils/auth/artistOwnership.js';
 
 /**
  * Full auth profile payload used by GET /auth/profile/me and GET /auth/session.
@@ -42,10 +46,12 @@ export async function buildAuthProfileUser(userId: string) {
   const youtubeChannels = youtubeLinkingOn
     ? await youtubeChannelService.listForAuth(user.id)
     : [];
+  const artistIds = await loadOwnedArtistIds(user.id);
 
   return {
     id: user.id,
     creatorId: user.creatorId,
+    ...artistOwnershipFields(artistIds),
     username: user.username,
     nickname: user.nickname || user.username,
     email: user.email,

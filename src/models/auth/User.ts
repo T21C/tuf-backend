@@ -45,7 +45,7 @@ export interface UserAttributes {
   /** When true, scheduled hard-delete also purges the linked creator profile (solo levels removed). */
   deletionIncludeCreator?: boolean;
   deletionSnapshotPermissionFlags?: bigint | number | null;
-  /** True when the uploaded profile image is an animated GIF (CDN also stores JPEG stills for expiry fallback). */
+  /** True when the uploaded profile image is animated (GIF or APNG). CDN also stores stills for expiry fallback. */
   avatarIsGif?: boolean;
   lastUsernameChange?: Date | null;
   previousUsername?: string | null;

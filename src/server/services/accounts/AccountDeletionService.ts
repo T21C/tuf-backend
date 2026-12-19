@@ -4,6 +4,7 @@ import Player from '@/models/players/Player.js';
 import Pass from '@/models/passes/Pass.js';
 import { Op } from 'sequelize';
 import Creator from '@/models/credits/Creator.js';
+import Artist from '@/models/artists/Artist.js';
 import cdnService from '@/server/services/core/CdnService.js';
 import { logger } from '@/server/services/core/LoggerService.js';
 import { permissionFlags } from '@/config/constants.js';
@@ -407,6 +408,10 @@ export class AccountDeletionService {
 
       // Ensure creators are unlinked from this user (creator row may already be gone).
       await Creator.update(
+        { userId: null },
+        { where: { userId: lockedAgain.id }, transaction },
+      );
+      await Artist.update(
         { userId: null },
         { where: { userId: lockedAgain.id }, transaction },
       );

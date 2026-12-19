@@ -11,7 +11,7 @@ import {
   cookieClearOptions,
 } from '@/misc/utils/auth/auth.js';
 import { parseClientIp } from '@/misc/utils/auth/rateLimitSubjects.js';
-import { publicUserFields, type PublicUserFields } from './userSerializer.js';
+import { serializePublicUser, type PublicUserFields } from './userSerializer.js';
 import {
   accountCredentialService,
   hasVerifiedEmail,
@@ -118,7 +118,7 @@ class SessionIssuanceService {
     );
     return {
       status: 'session',
-      user: publicUserFields(fullUser),
+      user: await serializePublicUser(fullUser),
       sessionId,
       expiresIn: ACCESS_COOKIE_MAX_AGE_SEC,
     };
@@ -186,7 +186,7 @@ class SessionIssuanceService {
     );
     return {
       status: 'session',
-      user: publicUserFields(user),
+      user: await serializePublicUser(user),
       sessionId,
       expiresIn: ACCESS_COOKIE_MAX_AGE_SEC,
     };

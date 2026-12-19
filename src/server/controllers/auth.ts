@@ -26,7 +26,7 @@ import {
 } from '@/server/services/auth/StepUpGrantService.js';
 import { sessionIssuanceService } from '@/server/services/auth/SessionIssuanceService.js';
 import { trustedDeviceService } from '@/server/services/auth/TrustedDeviceService.js';
-import { publicUserFields } from '@/server/services/auth/userSerializer.js';
+import { serializePublicUser } from '@/server/services/auth/userSerializer.js';
 import {
   passkeyService,
   PasskeyError,
@@ -341,7 +341,7 @@ class AuthController {
         message: 'Verification code sent. Confirm the new email to finish the change.',
         pendingEmail: result.pendingEmail,
         emailResendAvailableAt: result.emailResendAvailableAt,
-        user: user ? publicUserFields(user) : undefined,
+        user: user ? await serializePublicUser(user) : undefined,
       });
     } catch (error) {
       if (error instanceof CredentialError && error.code === 'EMAIL_UNAVAILABLE') {
@@ -361,7 +361,7 @@ class AuthController {
       const user = await User.findByPk(userId);
       return res.json({
         message: 'Pending email change cancelled',
-        user: user ? publicUserFields(user) : undefined,
+        user: user ? await serializePublicUser(user) : undefined,
       });
     } catch (error) {
       return mapCredentialError(error, res, 'Failed to cancel pending email');
