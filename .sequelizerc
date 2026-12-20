@@ -1,8 +1,11 @@
-const path = require('path');
-
-module.exports = {
-  'config': path.resolve('src/config', 'config.cjs'),
-  'models-path': path.resolve('src/models'),
-  'seeders-path': path.resolve('src/database/seeders'),
-  'migrations-path': path.resolve('src/database/migrations')
-}; 
+import path from 'node:path';
+const config = path.resolve('src/config', 'config.cjs');
+const modelsPath = path.resolve('src/models');
+const seedersPath = path.resolve('src/database/seeders');
+const migrationsPath = path.resolve('src/database/migrations');
+export {
+  config,
+  modelsPath as 'models-path',
+  seedersPath as 'seeders-path',
+  migrationsPath as 'migrations-path',
+};
