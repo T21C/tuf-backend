@@ -25,13 +25,31 @@ export function isElasticsearchOutgoingUrl(url: string): boolean {
   return false;
 }
 
-/** Orphan root transactions created by undici/http when ES runs outside a request. */
+/** Orphan root spans created by undici/http when ES runs outside a request. */
 export function isOrphanElasticsearchClientTransaction(transactionName: string): boolean {
   const name = transactionName.trim();
   // Sentry often normalizes host to https://*/
   if (/^(HEAD|GET|POST|PUT|DELETE)\s+https?:\/\/\*\/?$/i.test(name)) return true;
   if (/^(HEAD|GET|POST|PUT|DELETE)\s+/i.test(name) && isElasticsearchOutgoingUrl(name)) {
     return true;
+  }
+  return false;
+}
+
+/** Stream-mode sampler helper: match ES traffic on span name or URL attributes. */
+export function isElasticsearchClientSpan(context: {
+  name?: string;
+  attributes?: Record<string, unknown>;
+}): boolean {
+  const name = context.name?.trim() || '';
+  if (isOrphanElasticsearchClientTransaction(name) || isElasticsearchOutgoingUrl(name)) {
+    return true;
+  }
+  for (const key of ['url.full', 'server.address', 'http.url'] as const) {
+    const value = context.attributes?.[key];
+    if (typeof value === 'string' && isElasticsearchOutgoingUrl(value)) {
+      return true;
+    }
   }
   return false;
 }

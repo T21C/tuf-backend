@@ -79,8 +79,8 @@ export function instrumentClientMethods<T extends object>(
             name: `${options.system}.${prop}`,
             op: options.op,
             attributes: {
-              'db.system': options.system,
-              'db.operation': prop,
+              'db.system.name': options.system,
+              'db.operation.name': prop,
             },
           },
           () => value.apply(target, args),

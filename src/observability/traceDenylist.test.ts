@@ -28,4 +28,11 @@ test('extractPathFromSamplingContext prefers http.route then pathname', () => {
     }),
     '/assets/app.js',
   );
+  assert.equal(
+    extractPathFromSamplingContext({
+      name: 'GET',
+      attributes: { 'url.path': '/v2/health' },
+    }),
+    '/v2/health',
+  );
 });

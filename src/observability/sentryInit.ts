@@ -3,13 +3,11 @@ import {
   redactSentryBreadcrumb,
   redactSentryEvent,
   redactSentrySpan,
-  redactSentryTransaction,
 } from './redactForSentry.js';
 import { extractPathFromSamplingContext, isTraceDenylistedPath } from './traceDenylist.js';
-import { shouldKeepTransaction } from './transactionKeep.js';
 import {
+  isElasticsearchClientSpan,
   isElasticsearchOutgoingUrl,
-  isOrphanElasticsearchClientTransaction,
 } from './elasticsearchNoise.js';
 import {
   isOrphanRedisTransaction,
@@ -24,8 +22,7 @@ export function isSentryEnabled(): boolean {
 
 /**
  * Ingest sample rate for traces/spans (hits Relay/Kafka).
- * `SENTRY_TRACES_FAST_SAMPLE_RATE` only drops finished transactions in
- * `beforeSendTransaction` — SDK 10 already flushed child spans by then.
+ * SDK 11 streams spans as they finish, so sampling happens in `tracesSampler`.
  *
  * Default 1 in development, 0.05 in production. Override: SENTRY_TRACES_SAMPLE_RATE.
  */
@@ -89,7 +86,22 @@ export function initSentry(): void {
       process.env.SENTRY_ENVIRONMENT?.trim() || process.env.NODE_ENV || 'development',
     release,
     serverName: process.env.SENTRY_SERVER_NAME?.trim() || undefined,
-    sendDefaultPii: false,
+    // Preserve SDK 10 `sendDefaultPii: false` collection. v11 collects more by default.
+    dataCollection: {
+      userInfo: false,
+      cookies: false,
+      httpHeaders: {
+        request: { deny: ['forwarded', '-ip', 'remote-', 'via', '-user'] },
+        response: { deny: ['forwarded', '-ip', 'remote-', 'via', '-user'] },
+      },
+      httpBodies: [],
+      urlQueryParams: { deny: ['forwarded', '-ip', 'remote-', 'via', '-user'] },
+      genAI: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      graphQL: { document: false, variables: false },
+    },
+    // Keep captureMessage grouping stable for diagnostic events.
+    attachStacktrace: false,
     integrations: (defaults) => {
       const filtered = defaults.filter(
         (integration) =>
@@ -113,7 +125,7 @@ export function initSentry(): void {
           // already covers hashed .js/.css; this catches `/assets/` itself).
           ignoreIncomingRequests: (urlPath) => isTraceDenylistedPath(urlPath),
           // Bodies may contain webhook URLs / API keys; never attach them.
-          maxIncomingRequestBodySize: 'none',
+          maxRequestBodySize: 'none',
         }),
       ];
     },
@@ -130,7 +142,7 @@ export function initSentry(): void {
       if (isOrphanRedisTransaction(name)) {
         return 0;
       }
-      if (isOrphanElasticsearchClientTransaction(name)) {
+      if (isElasticsearchClientSpan(samplingContext)) {
         return 0;
       }
       return resolveTracesSampleRate();
@@ -145,21 +157,6 @@ export function initSentry(): void {
       return redactSentryBreadcrumb(
         breadcrumb as unknown as Record<string, unknown>,
       ) as unknown as typeof breadcrumb;
-    },
-    beforeSendTransaction(event) {
-      const tx = (event as { transaction?: string }).transaction || '';
-      if (isOrphanRedisTransaction(tx)) {
-        return null;
-      }
-      if (isOrphanElasticsearchClientTransaction(tx)) {
-        return null;
-      }
-      if (!shouldKeepTransaction(event as Parameters<typeof shouldKeepTransaction>[0])) {
-        return null;
-      }
-      return redactSentryTransaction(
-        event as unknown as Record<string, unknown>,
-      ) as unknown as typeof event;
     },
   });
 
