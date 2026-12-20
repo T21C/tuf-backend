@@ -53,15 +53,27 @@ jobs:
           PUPPETEER_SKIP_DOWNLOAD: "true"
         run: |
           set -euo pipefail
-          # gifsicle's postinstall compiles from source on ARM64. Seed the distro
-          # binary first so the later rebuild sees a working vendor executable.
-          bun install --frozen-lockfile --ignore-scripts
+          bun install --frozen-lockfile --prefer-offline --ignore-scripts
+          # The npm package has no Linux ARM64 binary. Use the distro build.
           if [ -d node_modules/gifsicle ]; then
-            mkdir -p node_modules/gifsicle/vendor
-            cp "$(command -v gifsicle)" node_modules/gifsicle/vendor/gifsicle
-            chmod 755 node_modules/gifsicle/vendor/gifsicle
+            install -Dm755 "$(command -v gifsicle)" node_modules/gifsicle/vendor/gifsicle
           fi
-          npm rebuild
+
+          # These packages normally ship working binaries. Check them with the
+          # production runtime before paying for a native rebuild.
+          check_native_dependencies() {
+            node -e '
+              require("argon2");
+              require("esbuild").transformSync("");
+              if (require("node:fs").existsSync("node_modules/msgpackr-extract")) {
+                require("msgpackr-extract");
+              }
+            '
+          }
+          if ! check_native_dependencies; then
+            npm rebuild argon2 esbuild msgpackr-extract
+            check_native_dependencies
+          fi
           bun run postinstall
 
       - name: Lint
