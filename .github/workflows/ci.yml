@@ -26,28 +26,36 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26.15.1
-          cache: npm
-          cache-dependency-path: package-lock.json
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Lint
-        run: npm run lint
+        run: bun run lint
 
       - name: Test
-        run: npm test
+        run: bun run test
 
       - name: Build
-        run: npm run build
+        run: bun run build
 
       - name: Verify compiled output
         run: |
           set -euo pipefail
           test -f dist/app.js || {
-            echo "expected dist/app.js after npm run build" >&2
+            echo "expected dist/app.js after bun run build" >&2
             find dist -maxdepth 2 -print >&2 || true
             exit 1
           }

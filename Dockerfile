@@ -1,17 +1,19 @@
 # syntax=docker/dockerfile:1.7
 #
-# Expects a prebuilt `dist/` in the build context (CI: npm run build, then
+# Expects a prebuilt `dist/` in the build context (CI: bun run build, then
 # getsentry/action-release injects debug IDs before this image build).
-# Local: run `npm run build` first, then `docker build`.
+# Local: run `bun run build` first, then `docker build`.
 #
-# Do not declare GIT_SHA until after apt/npm layers. An ENV that includes
-# the commit SHA would bust Chromium and `npm ci` on every build.
+# Do not declare GIT_SHA until after apt/install layers. An ENV that includes
+# the commit SHA would bust Chromium and dependency install on every build.
 
 FROM node:26.15.1-bookworm-slim AS build
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 WORKDIR /app
+
+COPY --from=oven/bun:1.5.0 /usr/local/bin/bun /usr/local/bin/bun
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -22,12 +24,12 @@ RUN apt-get update \
         python3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY package.json package-lock.json ./
+COPY package.json bun.lock ./
 COPY eslint-plugin-tuf ./eslint-plugin-tuf
-# dist/ is compiled on the host. Skip devDependencies. Drop root postinstall
-# (patch-package) so npm rebuild cannot invoke a binary that was never installed.
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --omit=dev --ignore-scripts \
+# dist/ is compiled on the host. Skip devDependencies. Ignore lifecycle scripts
+# so postinstall cannot invoke patch-package, which is not installed in production.
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    bun install --frozen-lockfile --production --ignore-scripts \
     && npm pkg delete scripts.postinstall \
     && npm rebuild
 
@@ -63,7 +65,7 @@ COPY --from=build --chown=tuf:tuf /app/package.json ./
 COPY --from=build --chown=tuf:tuf /app/node_modules ./node_modules
 COPY --from=build --chown=tuf:tuf /app/dist ./dist
 
-# Migrations are .cjs and outside the tsc include list, so they never reach dist/.
+# Migrations are .cjs and outside the compile input list, so they never reach dist/.
 # sequelize-cli resolves these three paths relative to WORKDIR through .sequelizerc.
 COPY --chown=tuf:tuf .sequelizerc ./
 COPY --chown=tuf:tuf src/config/config.cjs ./src/config/config.cjs
