@@ -20,7 +20,7 @@
     "allowJs": true,
     "lib": ["ES2022"],
     "resolveJsonModule": true,
-    "emitDecoratorMetadata": true,
+    "emitDecoratorMetadata": false,
     "experimentalDecorators": true,
     "typeRoots": ["./node_modules/@types", "src/server/interfaces"]
   },
