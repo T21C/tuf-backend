@@ -65,7 +65,7 @@ function clampName(name: string): string {
   return name.trim().slice(0, 64) || 'Passkey';
 }
 
-function userIdToBytes(userId: string): Uint8Array {
+function userIdToBytes(userId: string) {
   return new TextEncoder().encode(userId);
 }
 
