@@ -1,6 +1,6 @@
 name: CI
 
-# pull_request / merge_group: lint, test, compile (no image/deploy)
+# pull_request / merge_group: lint, typecheck, test, compile (no image/deploy)
 # push to master / workflow_dispatch: that plus image push and deploy
 on:
   pull_request:
@@ -67,11 +67,21 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      - name: Typecheck
+        run: bun run typecheck
+
+      # Keep the production runtime covered on the merge queue and release path.
       - name: Test
-        run: bun run test
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bun run test
+          else
+            bun run test:node
+          fi
 
       - name: Build
-        run: bun run build
+        # The standalone lint gate above has already passed.
+        run: bun run build:after-lint
 
       - name: Verify compiled output
         run: |
