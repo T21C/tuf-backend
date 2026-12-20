@@ -39,8 +39,8 @@ export function extractPathFromSamplingContext(context: {
 }): string {
   const attrPath =
     (context.attributes?.['http.route'] as string | undefined) ||
-    (context.attributes?.['http.target'] as string | undefined) ||
-    (context.attributes?.['url.path'] as string | undefined);
+    (context.attributes?.['url.path'] as string | undefined) ||
+    (context.attributes?.['http.target'] as string | undefined);
   if (attrPath) return attrPath;
 
   const reqPath = context.normalizedRequest?.path || context.normalizedRequest?.url;

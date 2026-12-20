@@ -42,6 +42,7 @@ build/Release
 node_modules/
 node-compile-cache/
 jspm_packages/
+.tmp-bun-dist/
 
 # Snowpack dependency directory (https://snowpack.dev/)
 web_modules/

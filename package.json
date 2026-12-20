@@ -5,15 +5,17 @@
   "main": "dist/app.js",
   "type": "module",
   "engines": {
-    "node": ">=18.19.0"
+    "node": ">=26.15.1",
+    "bun": ">=1.5.0"
   },
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "build-clear": "rimraf dist tsconfig.tsbuildinfo",
-    "build-tsc": "cross-env NODE_OPTIONS='--max-old-space-size=2048' tsc --project tsconfig.json",
+    "build-compile": "bun scripts/compile.mjs",
     "build-alias": "tsc-alias -p tsconfig.json --dir dist",
-    "build-copy-html": "node dist/misc/scripts/copyHtml.js",
-    "build": "npm run lint && npm run build-clear && npm run build-tsc && npm run build-alias && npm run build-copy-html",
-    "build-dev": "npm run lint && npm run build-clear && npm run build-tsc -- --generateTrace ts-traces && npm run build-alias && npm run build-copy-html",
+    "build-copy-html": "bun dist/misc/scripts/copyHtml.js",
+    "build": "bun run lint && bun run build-clear && bun run build-compile && bun run build-alias && bun run build-copy-html",
+    "build-dev": "bun run lint && bun run build-clear && bun run build-compile && bun run build-alias && bun run build-copy-html",
     "dev": "cross-env NODE_ENV=development tsx watch --inspect --trace-deprecation --max-old-space-size=1024 src/app.ts",
     "production": "cross-env NODE_ENV=production node --trace-warnings --trace-deprecation dist/app.js",
     "debug": "cross-env NODE_ENV=production MODE=debug node --inspect --max-old-space-size=2048 --expose-gc dist/app.js",
@@ -57,7 +59,7 @@
     "@elastic/elasticsearch": "^9.0.1",
     "@google-cloud/recaptcha-enterprise": "^5.13.0",
     "@gumlet/gif-resize": "^2.0.0",
-    "@sentry/node": "^10.69.0",
+    "@sentry/node": "^11.28.0",
     "@simplewebauthn/server": "^13.3.2",
     "@types/multer": "^1.4.12",
     "@types/uuid": "^10.0.0",
