@@ -20,6 +20,7 @@ RUN apt-get update \
         autoconf \
         automake \
         build-essential \
+        gifsicle \
         libtool \
         python3 \
     && rm -rf /var/lib/apt/lists/*
@@ -28,8 +29,13 @@ COPY package.json bun.lock ./
 COPY eslint-plugin-tuf ./eslint-plugin-tuf
 # dist/ is compiled on the host. Skip devDependencies. Ignore lifecycle scripts
 # so postinstall cannot invoke patch-package, which is not installed in production.
+# Seed Debian's ARM64 gifsicle before npm rebuild: the npm package ships only an
+# x64 binary, then falls back to a ~90s source compile.
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile --production --ignore-scripts \
+    && mkdir -p node_modules/gifsicle/vendor \
+    && cp /usr/bin/gifsicle node_modules/gifsicle/vendor/gifsicle \
+    && chmod 755 node_modules/gifsicle/vendor/gifsicle \
     && npm pkg delete scripts.postinstall \
     && npm rebuild
 
