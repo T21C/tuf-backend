@@ -31,16 +31,38 @@ jobs:
         with:
           bun-version: 1.5.0
 
+      # Self-hosted runners keep a persistent Bun cache on local disk. Restoring
+      # the same tree from GitHub downloads and unpacks ~250MB on every job.
       - uses: actions/cache@v4
+        if: runner.environment == 'github-hosted'
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
 
+      - name: Install system gifsicle
+        run: |
+          set -euo pipefail
+          if ! command -v gifsicle >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gifsicle
+          fi
+
       - name: Install dependencies
         env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bun install --frozen-lockfile
+        run: |
+          set -euo pipefail
+          # gifsicle's postinstall compiles from source on ARM64. Seed the distro
+          # binary first so the later rebuild sees a working vendor executable.
+          bun install --frozen-lockfile --ignore-scripts
+          if [ -d node_modules/gifsicle ]; then
+            mkdir -p node_modules/gifsicle/vendor
+            cp "$(command -v gifsicle)" node_modules/gifsicle/vendor/gifsicle
+            chmod 755 node_modules/gifsicle/vendor/gifsicle
+          fi
+          npm rebuild
+          bun run postinstall
 
       - name: Lint
         run: bun run lint
