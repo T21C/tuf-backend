@@ -4,6 +4,12 @@ import CurationType from '@/models/curations/CurationType.js';
 import CurationSchedule from '@/models/curations/CurationSchedule.js';
 import Level from '@/models/levels/Level.js';
 import { logger } from '@/server/services/core/LoggerService.js';
+import {
+  cronHallNeedsFill,
+  getWeekStartMonday,
+} from '@/server/services/curations/weeklyScheduleFillLogic.js';
+
+export { getWeekStartMonday };
 
 export const FILL_TARGET = 15;
 export const MAX_SLOTS = 20;
@@ -71,17 +77,6 @@ export function scoreCuration(types: { name: string }[] | undefined): number | n
     if (best === null || digit > best) best = digit;
   }
   return best;
-}
-
-/** Normalize any date to that week's Monday at 00:00:00 UTC. */
-export function getWeekStartMonday(date: Date | string): Date {
-  const input = new Date(date);
-  const dayOfWeek = input.getUTCDay();
-  const daysToSubtract = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-  const monday = new Date(input);
-  monday.setUTCDate(input.getUTCDate() - daysToSubtract);
-  monday.setUTCHours(0, 0, 0, 0);
-  return monday;
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -233,9 +228,10 @@ function pickForHall(
 
 export class WeeklyScheduleFillService {
   /**
-   * Best-effort fill of the primary/secondary halls for a week. Cron mode is a
-   * strict no-op when any row already exists for the week; manual mode only
-   * appends toward {@link FILL_TARGET} and never removes existing rows.
+   * Best-effort fill of the primary/secondary halls for a week. Cron mode fills
+   * each hall that currently has no publicly visible levels, even when the other
+   * hall already has rows. Manual mode only appends toward {@link FILL_TARGET}
+   * and never removes existing rows.
    */
   static async fillWeek(args: FillWeekArgs): Promise<FillWeekResult> {
     const { halls, scheduledBy, mode } = args;
@@ -249,18 +245,43 @@ export class WeeklyScheduleFillService {
     try {
       const existing = await CurationSchedule.findAll({
         where: { weekStart: targetWeekStart },
+        include: [{ model: Curation, as: 'scheduledCuration', attributes: ['id', 'levelId'] }],
         transaction,
       });
 
-      if (mode === 'cron' && existing.length > 0) {
+      const publicLevelIds = await getPublicLevelIdSet(
+        existing.map((row) => row.scheduledCuration?.levelId),
+      );
+      const targetHalls: ListType[] = halls === 'both' ? ['primary', 'secondary'] : [halls];
+      const hallState = targetHalls.map((hall) => {
+        const hallRows = existing.filter((row) => row.listType === hall);
+        const activeRows = hallRows.filter((row) => row.isActive);
+        const publicActiveRows = activeRows.filter((row) => {
+          const levelId = row.scheduledCuration?.levelId;
+          return typeof levelId === 'number' && publicLevelIds.has(levelId);
+        });
+        return { hall, hallRows, activeRows, publicActiveRows };
+      });
+
+      const hallsToFill = hallState.filter(({ activeRows, publicActiveRows }) => {
+        if (mode === 'cron') return cronHallNeedsFill(publicActiveRows.length);
+        return activeRows.length < FILL_TARGET;
+      });
+
+      if (hallsToFill.length === 0) {
         await transaction.commit();
-        return { skipped: true, reason: 'week-not-empty', weekStart: targetWeekStart, created: 0, perHall };
+        return {
+          skipped: mode === 'cron',
+          reason: mode === 'cron' ? 'halls-already-populated' : undefined,
+          weekStart: targetWeekStart,
+          created: 0,
+          perHall,
+        };
       }
 
       const inWeek = new Set<number>(existing.map((row) => row.curationId));
       const pool = await buildPool(targetWeekStart, inWeek);
 
-      const targetHalls: ListType[] = halls === 'both' ? ['primary', 'secondary'] : [halls];
       const rowsToCreate: {
         curationId: number;
         weekStart: Date;
@@ -270,17 +291,16 @@ export class WeeklyScheduleFillService {
         isActive: boolean;
       }[] = [];
 
-      for (const hall of targetHalls) {
-        const hallRows = existing.filter((row) => row.listType === hall);
-        const activeRows = hallRows.filter((row) => row.isActive);
-        const activeCount = activeRows.length;
-        if (activeCount >= FILL_TARGET) continue;
+      for (const { hall, hallRows, activeRows, publicActiveRows } of hallsToFill) {
+        const occupancyRows = mode === 'cron' ? publicActiveRows : activeRows;
+        const occupancyCount = occupancyRows.length;
+        if (occupancyCount >= FILL_TARGET) continue;
 
-        const existingTiers = activeRows.map(
+        const existingTiers = occupancyRows.map(
           (row) => pool.tierById.get(row.curationId) ?? null,
         );
         const nextPosition = hallRows.reduce((max, row) => Math.max(max, row.position + 1), 0);
-        const freeByTarget = FILL_TARGET - activeCount;
+        const freeByTarget = FILL_TARGET - occupancyCount;
         const freeBySlots = MAX_SLOTS - nextPosition;
         const freeSlots = Math.min(freeByTarget, freeBySlots);
 
@@ -313,7 +333,12 @@ export class WeeklyScheduleFillService {
         perHall,
       });
 
-      return { skipped: false, weekStart: targetWeekStart, created, perHall };
+      return {
+        skipped: false,
+        weekStart: targetWeekStart,
+        created,
+        perHall,
+      };
     } catch (error) {
       await transaction.rollback().catch(() => undefined);
       logger.error('[curation-schedule] Auto-fill failed', error);
