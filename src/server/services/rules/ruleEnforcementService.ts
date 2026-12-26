@@ -15,6 +15,7 @@ import {logger} from '@/server/services/core/LoggerService.js';
 import {
   finalizePlayerBanSideEffects,
   setPlayerBanStatus,
+  type SanctionCloseReason,
 } from '@/server/services/accounts/PlayerBanService.js';
 import {safeTransactionRollback} from '@/misc/utils/Utility.js';
 import {ensurePassOtherRuleId, loadPassPolicy} from '@/server/services/rules/ruleCatalogService.js';
@@ -24,12 +25,13 @@ import {
   composeActionReason,
   countActivePoints,
   decideThreshold,
+  hasWarningStackingLock,
   incidentReasonLine,
   otherReasonNeedsExplanation,
   pickLocale,
-  punishmentNeedsPlayer,
   resolvePunishment,
   warningWindow,
+  type PunishmentKind,
   type ResolvedPunishment,
 } from '@/server/services/rules/rulePolicy.js';
 
@@ -97,16 +99,22 @@ async function loadPassOffenseRules(ruleIds: number[]): Promise<LoadedRule[]> {
   });
 }
 
+function actionNeedsPlayer(kind: PunishmentKind, skipWarningPoints: boolean): boolean {
+  if (kind === 'permanent') return true;
+  return kind === 'warnings' && !skipWarningPoints;
+}
+
 export async function assertPassRulesApplicable(
   ruleIds: number[],
   playerId: number | null,
   note: string | null = null,
+  skipWarningPoints = false,
 ): Promise<void> {
   const rules = await loadPassOffenseRules(ruleIds);
   if (otherReasonNeedsExplanation(rules.map((rule) => rule.slug), note)) {
     throw new RuleActionError(400, 'Explain the other reason in the note');
   }
-  if (rules.some((rule) => punishmentNeedsPlayer(rule.punishment.kind)) && !playerId) {
+  if (rules.some((rule) => actionNeedsPlayer(rule.punishment.kind, skipWarningPoints)) && !playerId) {
     throw new RuleActionError(400, 'Assign a player before applying a warning or ban');
   }
   if (playerId) {
@@ -120,6 +128,8 @@ async function banUntil(now: Date, months: number | null, from = now): Promise<D
   return addMonths(from, months);
 }
 
+export type WarningsSkippedReason = 'opt_out' | 'cooldown' | null;
+
 export async function applyPassRules(input: {
   ruleIds: number[];
   playerId: number | null;
@@ -128,11 +138,13 @@ export async function applyPassRules(input: {
   passId?: number | null;
   note?: string | null;
   includeOther?: boolean;
+  skipWarningPoints?: boolean;
   transaction?: Transaction;
-}): Promise<{reasonText: string; banPlayer: Player | null}> {
+}): Promise<{reasonText: string; banPlayer: Player | null; warningsSkipped: WarningsSkippedReason}> {
   const ruleIds = input.includeOther
     ? await ensurePassOtherRuleId(input.ruleIds.slice(0, 39))
     : input.ruleIds;
+  const skipWarningPoints = input.skipWarningPoints === true;
   const external = input.transaction;
   const transaction = external ?? await sequelize.transaction();
   let banPlayer: Player | null = null;
@@ -142,7 +154,7 @@ export async function applyPassRules(input: {
     if (otherReasonNeedsExplanation(rules.map((rule) => rule.slug), input.note)) {
       throw new RuleActionError(400, 'Explain the other reason in the note');
     }
-    const needsPlayer = rules.some((rule) => punishmentNeedsPlayer(rule.punishment.kind));
+    const needsPlayer = rules.some((rule) => actionNeedsPlayer(rule.punishment.kind, skipWarningPoints));
     if (needsPlayer && !input.playerId) {
       throw new RuleActionError(400, 'Assign a player before applying a warning or ban');
     }
@@ -154,6 +166,20 @@ export async function applyPassRules(input: {
     const policy = await loadPassPolicy();
     const now = new Date();
     const hasPermanent = rules.some((rule) => rule.punishment.kind === 'permanent');
+    const hasWarningRules = rules.some((rule) => rule.punishment.kind === 'warnings');
+    const existing = player
+      ? await RuleIncident.findAll({
+        where: {playerId: player.id, status: {[Op.in]: ['pending', 'active']}},
+        attributes: ['status', 'pointsApplied', 'activatesAt'],
+        transaction,
+      })
+      : [];
+    const stackingLock = hasWarningStackingLock(existing, now);
+    const skipPoints = !hasPermanent && hasWarningRules && (skipWarningPoints || stackingLock);
+    let warningsSkipped: WarningsSkippedReason = null;
+    if (skipPoints) {
+      warningsSkipped = skipWarningPoints ? 'opt_out' : 'cooldown';
+    }
     const action = await RuleAction.create({
       scope: 'pass',
       playerId: player?.id ?? null,
@@ -163,12 +189,13 @@ export async function applyPassRules(input: {
       note: input.note?.trim() || null,
     }, {transaction});
 
-    let pendingPoints = 0;
+    let appliedPoints = 0;
     for (const rule of rules) {
       const kind = rule.punishment.kind;
-      const counts = kind === 'warnings' && !hasPermanent;
+      const wantsWarning = kind === 'warnings' && !hasPermanent;
+      const counts = wantsWarning && !skipPoints;
       const window = counts ? warningWindow(now, policy.graceHours, policy.warningTtlMonths) : null;
-      if (counts) pendingPoints += rule.punishment.warningPoints;
+      if (counts) appliedPoints += rule.punishment.warningPoints;
       await RuleIncident.create({
         actionId: action.id,
         playerId: player?.id ?? null,
@@ -177,7 +204,7 @@ export async function applyPassRules(input: {
         passId: input.passId ?? null,
         actorUserId: input.actorId,
         pointsApplied: counts ? rule.punishment.warningPoints : 0,
-        status: counts ? 'pending' : kind === 'decline_only' ? 'recorded' : 'spent',
+        status: counts ? 'active' : kind === 'permanent' ? 'spent' : 'recorded',
         activatesAt: window?.activatesAt ?? null,
         expiresAt: window?.expiresAt ?? null,
         snapshot: {
@@ -197,23 +224,34 @@ export async function applyPassRules(input: {
       banPlayer = await applyImmediateBan(player, action.id, input.actorId, now, transaction);
     }
 
-    const activePoints = player
-      ? countActivePoints(await RuleIncident.findAll({
-        where: {playerId: player.id, status: 'active'},
+    const counting = player
+      ? await RuleIncident.findAll({
+        where: {playerId: player.id, status: {[Op.in]: ['pending', 'active']}},
         attributes: ['status', 'pointsApplied'],
         transaction,
-      }))
-      : 0;
+      })
+      : [];
+    const activePoints = countActivePoints(counting);
     const lines = rules.map((rule) => {
       if (hasPermanent && rule.punishment.kind === 'warnings') {
         return `${rule.title} (included with the permanent ban)`;
       }
+      if (rule.punishment.kind === 'warnings' && skipPoints) {
+        return incidentReasonLine(rule.title, 'decline_only', 0);
+      }
       return incidentReasonLine(rule.title, rule.punishment.kind, rule.punishment.warningPoints);
     });
-    if (pendingPoints > 0) {
-      lines.push('', `These warnings start counting after the grace period. Active warnings: ${activePoints}/${policy.warningCap}.`);
+    if (appliedPoints > 0) {
+      lines.push('', `Active warnings: ${activePoints}/${policy.warningCap}.`);
     }
     if (hasPermanent) lines.push('', 'This resulted in a permanent ban.');
+    if (!hasPermanent && player && appliedPoints > 0) {
+      const warningBan = await evaluatePlayerWarningsInTransaction(player, now, transaction);
+      if (warningBan) {
+        banPlayer = warningBan;
+        lines.push('', 'This resulted in a ban.');
+      }
+    }
     const reasonText = composeActionReason(lines, input.note);
 
     if (!external) {
@@ -222,7 +260,7 @@ export async function applyPassRules(input: {
         logger.warn('Failed to refresh leaderboards after a rule ban', error);
       });
     }
-    return {reasonText, banPlayer: external ? banPlayer : null};
+    return {reasonText, banPlayer: external ? banPlayer : null, warningsSkipped};
   } catch (error) {
     if (!external) await safeTransactionRollback(transaction);
     throw error;
@@ -273,6 +311,58 @@ async function openQueuedSanction(playerId: number, transaction: Transaction) {
   });
 }
 
+async function evaluatePlayerWarningsInTransaction(
+  player: Player,
+  now: Date,
+  transaction: Transaction,
+): Promise<Player | null> {
+  const incidents = await RuleIncident.findAll({
+    where: {playerId: player.id, status: {[Op.in]: ['pending', 'active']}},
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  const policy = await loadPassPolicy();
+  const queued = await openQueuedSanction(player.id, transaction);
+  const decision = decideThreshold({
+    activePoints: countActivePoints(incidents),
+    cap: policy.warningCap,
+    banCount: player.passWarningBanCount ?? 0,
+    ladder: policy.banLadderMonths,
+    banState: banStateOf(player, now),
+    hasQueuedSanction: Boolean(queued),
+  });
+  if (decision.type !== 'start' && decision.type !== 'queue') return null;
+  const from = decision.type === 'queue' && player.bannedUntil
+    ? new Date(player.bannedUntil)
+    : now;
+  const endsAt = await banUntil(now, decision.months, from);
+  const sanction = await PlayerSanction.create({
+    playerId: player.id,
+    kind: decision.type === 'queue' ? 'queued' : 'ladder',
+    startsAt: from,
+    endsAt,
+    ladderStep: decision.step,
+    appealEligible: decision.months == null && !player.passPermanentAppealUsed,
+    createdBy: null,
+  }, {transaction});
+  if (incidents.length) {
+    await RuleIncident.update(
+      {status: 'spent', sanctionId: sanction.id},
+      {where: {id: {[Op.in]: incidents.map((row) => row.id)}}, transaction},
+    );
+  }
+  await player.update({
+    passWarningBanCount: (player.passWarningBanCount ?? 0) + 1,
+  }, {transaction});
+  if (decision.type !== 'start') return null;
+  return setPlayerBanStatus(
+    player.id,
+    {isBanned: true, bannedUntil: endsAt},
+    transaction,
+    {recordManualSanction: false},
+  );
+}
+
 export async function evaluatePlayerWarnings(playerId: number, now = new Date()): Promise<Player | null> {
   const transaction = await sequelize.transaction();
   let banPlayer: Player | null = null;
@@ -282,51 +372,7 @@ export async function evaluatePlayerWarnings(playerId: number, now = new Date())
       await transaction.commit();
       return null;
     }
-    const incidents = await RuleIncident.findAll({
-      where: {playerId, status: 'active'},
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-    const policy = await loadPassPolicy();
-    const queued = await openQueuedSanction(playerId, transaction);
-    const decision = decideThreshold({
-      activePoints: countActivePoints(incidents),
-      cap: policy.warningCap,
-      banCount: player.passWarningBanCount ?? 0,
-      ladder: policy.banLadderMonths,
-      banState: banStateOf(player, now),
-      hasQueuedSanction: Boolean(queued),
-    });
-    if (decision.type === 'start' || decision.type === 'queue') {
-      const from = decision.type === 'queue' && player.bannedUntil
-        ? new Date(player.bannedUntil)
-        : now;
-      const endsAt = await banUntil(now, decision.months, from);
-      const sanction = await PlayerSanction.create({
-        playerId,
-        kind: decision.type === 'queue' ? 'queued' : 'ladder',
-        startsAt: from,
-        endsAt,
-        ladderStep: decision.step,
-        appealEligible: decision.months == null && !player.passPermanentAppealUsed,
-        createdBy: null,
-      }, {transaction});
-      await RuleIncident.update(
-        {status: 'spent', sanctionId: sanction.id},
-        {where: {id: {[Op.in]: incidents.map((row) => row.id)}}, transaction},
-      );
-      await player.update({
-        passWarningBanCount: (player.passWarningBanCount ?? 0) + 1,
-      }, {transaction});
-      if (decision.type === 'start') {
-        banPlayer = await setPlayerBanStatus(
-          playerId,
-          {isBanned: true, bannedUntil: endsAt},
-          transaction,
-          {recordManualSanction: false},
-        );
-      }
-    }
+    banPlayer = await evaluatePlayerWarningsInTransaction(player, now, transaction);
     await transaction.commit();
     if (banPlayer) {
       await finalizePlayerBanSideEffects(banPlayer).catch((error) => {
@@ -341,7 +387,7 @@ export async function evaluatePlayerWarnings(playerId: number, now = new Date())
 }
 
 export async function promoteDueRuleIncidents(now = new Date()): Promise<number> {
-  const [expired, due] = await Promise.all([
+  const [expired, due, counting] = await Promise.all([
     RuleIncident.findAll({
       where: {status: 'active', expiresAt: {[Op.lte]: now}},
       attributes: ['id', 'playerId'],
@@ -349,6 +395,10 @@ export async function promoteDueRuleIncidents(now = new Date()): Promise<number>
     RuleIncident.findAll({
       where: {status: 'pending', activatesAt: {[Op.lte]: now}},
       attributes: ['id', 'playerId'],
+    }),
+    RuleIncident.findAll({
+      where: {status: {[Op.in]: ['pending', 'active']}},
+      attributes: ['playerId', 'pointsApplied', 'status'],
     }),
   ]);
   if (expired.length) {
@@ -366,6 +416,15 @@ export async function promoteDueRuleIncidents(now = new Date()): Promise<number>
   const playerIds = new Set<number>();
   for (const row of [...expired, ...due]) {
     if (row.playerId) playerIds.add(row.playerId);
+  }
+  const policy = await loadPassPolicy();
+  const pointsByPlayer = new Map<number, number>();
+  for (const row of counting) {
+    if (!row.playerId) continue;
+    pointsByPlayer.set(row.playerId, (pointsByPlayer.get(row.playerId) || 0) + (Number(row.pointsApplied) || 0));
+  }
+  for (const [playerId, points] of pointsByPlayer) {
+    if (points >= policy.warningCap) playerIds.add(playerId);
   }
   for (const playerId of playerIds) {
     await evaluatePlayerWarnings(playerId, now);
@@ -424,6 +483,54 @@ export async function releaseExpiredPlayerBan(playerId: number, now = new Date()
   if (banPlayer?.isBanned) await evaluatePlayerWarnings(playerId, now);
 }
 
+export type PardonPlayerBanOptions = {
+  actorId: string | null;
+  closeReason?: SanctionCloseReason;
+  resetLadder?: boolean;
+  setPermanentAppealUsed?: boolean;
+  transaction?: Transaction;
+};
+
+/** Close the open sanction, spend counting warnings, and clear the account ban. */
+export async function pardonPlayerBan(
+  playerId: number,
+  options: PardonPlayerBanOptions,
+): Promise<Player> {
+  const transaction = options.transaction ?? await sequelize.transaction();
+  const ownsTransaction = !options.transaction;
+  const closeReason = options.closeReason ?? 'pardon';
+  try {
+    const player = await Player.findByPk(playerId, {transaction, lock: transaction.LOCK.UPDATE});
+    if (!player) throw new RuleActionError(404, 'Player not found');
+    await RuleIncident.update(
+      {status: 'spent'},
+      {where: {playerId, status: {[Op.in]: ['pending', 'active']}}, transaction},
+    );
+    const playerPatch: Record<string, unknown> = {};
+    if (options.resetLadder) playerPatch.passWarningBanCount = 0;
+    if (options.setPermanentAppealUsed) playerPatch.passPermanentAppealUsed = true;
+    if (Object.keys(playerPatch).length) {
+      await player.update(playerPatch, {transaction});
+    }
+    const updated = await setPlayerBanStatus(
+      playerId,
+      {isBanned: false},
+      transaction,
+      {recordManualSanction: false, sanctionCloseReason: closeReason, actorId: options.actorId},
+    );
+    if (ownsTransaction) {
+      await transaction.commit();
+      await finalizePlayerBanSideEffects(updated).catch((error) => {
+        logger.warn('Failed to refresh leaderboards after a ban pardon', error);
+      });
+    }
+    return updated;
+  } catch (error) {
+    if (ownsTransaction) await safeTransactionRollback(transaction);
+    throw error;
+  }
+}
+
 export async function appealPermanentBan(playerId: number, actorId: string | null): Promise<Player> {
   const transaction = await sequelize.transaction();
   try {
@@ -446,22 +553,13 @@ export async function appealPermanentBan(playerId: number, actorId: string | nul
       lock: transaction.LOCK.UPDATE,
     });
     if (!sanction) throw new RuleActionError(400, 'This ban has no appeal');
-    const now = new Date();
-    await sanction.update({closedAt: now, closeReason: 'appeal'}, {transaction});
-    await RuleIncident.update(
-      {status: 'spent'},
-      {where: {playerId, status: {[Op.in]: ['pending', 'active']}}, transaction},
-    );
-    await player.update({
-      passWarningBanCount: 0,
-      passPermanentAppealUsed: true,
-    }, {transaction});
-    const updated = await setPlayerBanStatus(
-      playerId,
-      {isBanned: false},
+    const updated = await pardonPlayerBan(playerId, {
+      actorId,
+      closeReason: 'appeal',
+      resetLadder: true,
+      setPermanentAppealUsed: true,
       transaction,
-      {recordManualSanction: false, sanctionCloseReason: 'appeal', actorId},
-    );
+    });
     await transaction.commit();
     await finalizePlayerBanSideEffects(updated).catch((error) => {
       logger.warn('Failed to refresh leaderboards after a ban appeal', error);
@@ -473,6 +571,12 @@ export async function appealPermanentBan(playerId: number, actorId: string | nul
   }
 }
 
+function incidentStillInStackingLock(incident: RuleIncident, now = new Date()): boolean {
+  if (!incident.activatesAt) return false;
+  const at = new Date(incident.activatesAt).getTime();
+  return Number.isFinite(at) && at > now.getTime();
+}
+
 export async function withdrawRuleIncident(
   incidentId: number,
   actorId: string | null,
@@ -481,10 +585,13 @@ export async function withdrawRuleIncident(
 ): Promise<RuleIncident> {
   const incident = await RuleIncident.findByPk(incidentId);
   if (!incident) throw new RuleActionError(404, 'Warning not found');
-  if (incident.status === 'active' && !allowActive) {
+  const inLock = incident.status === 'active' && incidentStillInStackingLock(incident);
+  if (incident.status === 'active' && !allowActive && !inLock) {
     throw new RuleActionError(403, 'Only a super admin can withdraw a warning that has started counting');
   }
-  const allowed = incident.status === 'pending' || (allowActive && incident.status === 'active');
+  const allowed = incident.status === 'pending'
+    || inLock
+    || (allowActive && incident.status === 'active');
   if (!allowed) throw new RuleActionError(400, 'This warning can no longer be withdrawn');
   await incident.update({
     status: 'withdrawn',
@@ -578,13 +685,10 @@ export async function getPlayerRuleHistory(playerId: number, language: string | 
     }),
   ]);
   const activePoints = countActivePoints(incidents);
-  const pendingPoints = incidents.reduce((sum, row) => (
-    row.status === 'pending' ? sum + row.pointsApplied : sum
-  ), 0);
   return {
     playerId,
     activePoints,
-    pendingPoints,
+    pendingPoints: 0,
     warningCap: policy.warningCap,
     warningBanCount: player.passWarningBanCount ?? 0,
     appealUsed: Boolean(player.passPermanentAppealUsed),

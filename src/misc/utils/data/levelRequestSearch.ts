@@ -33,6 +33,9 @@ const TYPE_ALIASES: Record<string, LevelRequestType> = {
   levelreport: 'level_report',
   'pass-report': 'pass_report',
   passreport: 'pass_report',
+  'ban-appeal': 'ban_appeal',
+  banappeal: 'ban_appeal',
+  appeal: 'ban_appeal',
 };
 
 const REPORT_SEARCH_TYPES: LevelRequestType[] = ['level_report', 'pass_report'];

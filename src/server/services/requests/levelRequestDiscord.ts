@@ -156,6 +156,7 @@ function requestItemFooter(request: LevelRequest): {text: string} {
     const passId = Number(request.payload?.passId);
     if (Number.isInteger(passId) && passId > 0) return {text: `#${passId}`};
   }
+  if (request.levelId == null) return {text: `Request #${request.id}`};
   return {text: `#${request.levelId}`};
 }
 
@@ -373,6 +374,7 @@ async function echoReportRequest(request: LevelRequest, level: Level, webhookUrl
 
 /** Staff-channel copy of a new rerate, info-change, or tag request. Never stores a Discord URL. */
 export async function echoNewLevelRequest(request: LevelRequest, level: Level): Promise<void> {
+  if (request.type === 'ban_appeal' || !level) return;
   const envName = ECHO_WEBHOOK_ENV[request.type];
   if (!envName) return;
   const webhookUrl = (process.env[envName] || '').trim();

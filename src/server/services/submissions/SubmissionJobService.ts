@@ -217,6 +217,7 @@ export const SubmissionJobService = {
     reason?: string | null;
     ruleIds?: number[];
     playerId?: number | null;
+    skipWarningPoints?: boolean;
     user: { id: string; username?: string | null; nickname?: string | null };
   }): Promise<{
     requestId: string;
@@ -292,7 +293,11 @@ export const SubmissionJobService = {
           ? { reason: options.reason }
           : {}),
         ...(action === 'decline' && options.ruleIds?.length
-          ? { ruleIds: options.ruleIds, playerId: options.playerId ?? null }
+          ? {
+            ruleIds: options.ruleIds,
+            playerId: options.playerId ?? null,
+            ...(options.skipWarningPoints ? {skipWarningPoints: true} : {}),
+          }
           : {}),
       });
     }

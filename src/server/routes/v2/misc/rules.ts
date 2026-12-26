@@ -7,6 +7,7 @@ import {normalizeSiteLanguage} from '@/config/siteLanguages.js';
 import {isRuleScope} from '@/server/services/rules/rulePolicy.js';
 import {listPublicCatalog, RULES_CACHE_TAG, RuleCatalogError} from '@/server/services/rules/ruleCatalogService.js';
 import {getPlayerRuleHistory, listLevelCensorReasons, RuleActionError} from '@/server/services/rules/ruleEnforcementService.js';
+import {banAppealStandingFor} from '@/server/services/requests/levelRequestService.js';
 
 const router: Router = Router();
 
@@ -41,9 +42,18 @@ router.get(
           pendingPoints: 0,
           warningCap: 5,
           incidents: [],
+          banKey: null,
+          appeal: {eligible: false, used: false, pendingRequestId: null},
         });
       }
       const history = await getPlayerRuleHistory(playerId, languageOf(req));
+      const appeal = req.user?.id
+        ? await banAppealStandingFor(req.user.id, {
+          id: playerId,
+          isBanned: history.isBanned,
+          bannedUntil: history.bannedUntil,
+        })
+        : {banKey: null, eligible: false, used: false, pendingRequestId: null};
       return res.json({
         activePoints: history.activePoints,
         pendingPoints: history.pendingPoints,
@@ -51,14 +61,19 @@ router.get(
         warningBanCount: history.warningBanCount,
         isBanned: history.isBanned,
         bannedUntil: history.bannedUntil,
+        banKey: appeal.banKey,
+        appeal: {
+          eligible: appeal.eligible,
+          used: appeal.used,
+          pendingRequestId: appeal.pendingRequestId,
+        },
         incidents: history.incidents
           .filter((row) => row.status === 'pending' || row.status === 'active')
           .map((row) => ({
             id: row.id,
             title: row.title,
-            status: row.status,
+            status: row.status === 'pending' ? 'active' : row.status,
             pointsApplied: row.pointsApplied,
-            activatesAt: row.activatesAt,
             expiresAt: row.expiresAt,
             createdAt: row.createdAt,
           })),

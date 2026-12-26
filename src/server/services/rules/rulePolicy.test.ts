@@ -3,7 +3,9 @@ import test from 'node:test';
 import {
   composeActionReason,
   countActivePoints,
+  currentBanKey,
   decideThreshold,
+  hasWarningStackingLock,
   incidentReasonLine,
   isBuiltinOtherSlug,
   ladderStep,
@@ -36,11 +38,24 @@ test('punishment inherits from the group and a rule can override it', () => {
   );
 });
 
-test('warning points stay pending until grace ends, then last for the ttl', () => {
+test('warning window locks stacking until grace ends and counts ttl from apply', () => {
   const now = new Date('2026-01-01T00:00:00.000Z');
   const window = warningWindow(now, 24, 2);
   assert.equal(window.activatesAt.toISOString(), '2026-01-02T00:00:00.000Z');
-  assert.equal(window.expiresAt.toISOString(), '2026-03-02T00:00:00.000Z');
+  assert.equal(window.expiresAt.toISOString(), '2026-03-01T00:00:00.000Z');
+});
+
+test('a recent warning with a future activatesAt is a stacking lock', () => {
+  const now = new Date('2026-01-01T12:00:00.000Z');
+  assert.equal(hasWarningStackingLock([
+    {status: 'active', pointsApplied: 1, activatesAt: '2026-01-02T00:00:00.000Z'},
+  ], now), true);
+  assert.equal(hasWarningStackingLock([
+    {status: 'active', pointsApplied: 1, activatesAt: '2026-01-01T00:00:00.000Z'},
+  ], now), false);
+  assert.equal(hasWarningStackingLock([
+    {status: 'recorded', pointsApplied: 0, activatesAt: '2026-01-02T00:00:00.000Z'},
+  ], now), false);
 });
 
 test('stacked points ban once and a timed ban queues the next step', () => {
@@ -48,7 +63,7 @@ test('stacked points ban once and a timed ban queues the next step', () => {
     {status: 'pending', pointsApplied: 4},
     {status: 'active', pointsApplied: 2},
     {status: 'active', pointsApplied: 3},
-  ]), 5);
+  ]), 9);
   assert.deepEqual(decideThreshold({
     activePoints: 4,
     cap: 5,
@@ -99,11 +114,11 @@ test('the ladder ends in a permanent ban', () => {
 });
 
 test('decline text names each rule and keeps a staff note', () => {
-  assert.equal(incidentReasonLine('Pausing', 'warnings', 1), 'Pausing (+1 warning, starts after the grace period)');
+  assert.equal(incidentReasonLine('Pausing', 'warnings', 1), 'Pausing (+1 warning)');
   assert.equal(incidentReasonLine('Macro', 'permanent', 0), 'Macro (permanent ban)');
   assert.equal(
-    composeActionReason(['Non-Strict Clear (+1 warning, starts after the grace period)'], 'Fix the video'),
-    'Non-Strict Clear (+1 warning, starts after the grace period)\n\nFix the video',
+    composeActionReason(['Non-Strict Clear (+1 warning)'], 'Fix the video'),
+    'Non-Strict Clear (+1 warning)\n\nFix the video',
   );
 });
 
@@ -124,4 +139,19 @@ test('missing translations fall back to English', () => {
   assert.equal(pickLocale(rows, 'jp')?.title, 'Japanese');
   assert.equal(pickLocale(rows, 'kr')?.title, 'English');
   assert.equal(pickLocale(rows, 'us')?.title, 'English');
+});
+
+test('current ban key uses the open sanction then until or permanent', () => {
+  const now = new Date('2026-06-01T00:00:00.000Z');
+  assert.equal(currentBanKey({isBanned: false}, 4, now), null);
+  assert.equal(currentBanKey({isBanned: true, bannedUntil: null}, 12, now), 'sanction:12');
+  assert.equal(
+    currentBanKey({isBanned: true, bannedUntil: '2026-07-01T00:00:00.000Z'}, null, now),
+    'until:2026-07-01T00:00:00.000Z',
+  );
+  assert.equal(currentBanKey({isBanned: true, bannedUntil: null}, null, now), 'permanent');
+  assert.equal(
+    currentBanKey({isBanned: true, bannedUntil: '2026-01-01T00:00:00.000Z'}, 9, now),
+    null,
+  );
 });

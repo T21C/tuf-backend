@@ -2202,7 +2202,7 @@ router.get(
     operationId: 'getAdminCurationSchedules',
     summary: 'List curation schedules',
     description:
-      'Get schedules for a week. Query: weekStart (optional). Deleted and hidden levels are omitted unless includeUnavailable=1 is sent by a curator.',
+      'Get schedules for a week. Query: weekStart (optional). Deleted, hidden, and Censored levels are omitted unless includeUnavailable=1 is sent by a curator.',
     tags: ['Admin', 'Curations'],
     query: {
       weekStart: { schema: { type: 'string' } },
@@ -2497,9 +2497,10 @@ router.post(
 
     const scheduledLevel = await Level.findByPk(curation.levelId, {
       attributes: ['id', 'isDeleted', 'isHidden'],
+      include: [{ model: Difficulty, as: 'difficulty', attributes: ['name'] }],
     });
     if (!isWeeklyLevelPublic(scheduledLevel)) {
-      return res.status(400).json({error: 'Cannot schedule a deleted or hidden level'});
+      return res.status(400).json({error: 'Cannot schedule a deleted, hidden, or Censored level'});
     }
 
     // Validate listType

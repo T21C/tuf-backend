@@ -157,7 +157,7 @@ export type SetPlayerBanStatusInput =
   | {isBanned: false}
   | {isBanned: true; bannedUntil: Date | null};
 
-export type SanctionCloseReason = 'expired' | 'manual' | 'appeal' | 'superseded';
+export type SanctionCloseReason = 'expired' | 'manual' | 'appeal' | 'superseded' | 'pardon' | 'request_pardon';
 
 export type SetPlayerBanOptions = {
   transaction?: Transaction;

@@ -11,7 +11,13 @@ import {
   curationRequestTypeForLevel,
   normalizePositiveIdList,
   openRequestTypesFor,
+  isBanAppealRequestType,
+  isEvidenceRequestType,
+  isLevelRequestType,
   isReportRequestType,
+  accountBanBlocksRequestCreate,
+  serializedRequestLevelId,
+  classifyBanAppealStanding,
   REPORT_REASON_MIN_LENGTH,
   REPORT_EVIDENCE_MAX_FILES,
   normalizeReportEvidenceUrls,
@@ -156,6 +162,10 @@ test('accepted website requests complete or reject without rating-page actions',
   assert.deepEqual(actionsForRequest('tag', 'accepted'), ['complete', 'reject']);
   assert.deepEqual(actionsForRequest('level_report', 'pending'), ['accept', 'reject']);
   assert.deepEqual(actionsForRequest('pass_report', 'accepted'), ['complete', 'reject']);
+  assert.deepEqual(actionsForRequest('ban_appeal', 'pending'), ['accept', 'reject']);
+  assert.deepEqual(actionsForRequest('ban_appeal', 'accepted'), []);
+  assert.deepEqual(actionsForRequest('ban_appeal', 'completed'), []);
+  assert.deepEqual(actionsForRequest('ban_appeal', 'rejected'), []);
   assert.deepEqual(
     actionsForRequest('curation', 'accepted', {discordMessageUrl: 'https://discord.com/x'}),
     ['complete', 'reject', 'delete_discord'],
@@ -337,6 +347,49 @@ test('curation vs curation rerate follows whether the level already has a curati
   assert.equal(isReportRequestType('level_report'), true);
   assert.equal(isReportRequestType('pass_report'), true);
   assert.equal(isReportRequestType('rerate'), false);
+  assert.equal(isLevelRequestType('ban_appeal'), true);
+  assert.equal(isBanAppealRequestType('ban_appeal'), true);
+  assert.equal(isBanAppealRequestType('level_report'), false);
+  assert.equal(isEvidenceRequestType('ban_appeal'), true);
+  assert.equal(isEvidenceRequestType('pass_report'), true);
+  assert.equal(isEvidenceRequestType('rerate'), false);
+  assert.deepEqual(openRequestTypesFor('ban_appeal'), ['ban_appeal']);
+  assert.deepEqual(
+    classifyBanAppealStanding({banned: true, matching: []}),
+    {eligible: true, used: false, pendingRequestId: null},
+  );
+  assert.deepEqual(
+    classifyBanAppealStanding({
+      banned: true,
+      matching: [{id: 9, status: 'pending'}],
+    }),
+    {eligible: false, used: false, pendingRequestId: 9},
+  );
+  assert.deepEqual(
+    classifyBanAppealStanding({
+      banned: true,
+      matching: [{id: 4, status: 'withdrawn'}],
+    }),
+    {eligible: true, used: false, pendingRequestId: null},
+  );
+  assert.deepEqual(
+    classifyBanAppealStanding({
+      banned: true,
+      matching: [{id: 3, status: 'rejected'}],
+    }),
+    {eligible: false, used: true, pendingRequestId: null},
+  );
+  assert.deepEqual(
+    classifyBanAppealStanding({banned: false, matching: []}),
+    {eligible: false, used: false, pendingRequestId: null},
+  );
+  assert.equal(accountBanBlocksRequestCreate('rerate'), true);
+  assert.equal(accountBanBlocksRequestCreate('level_report'), true);
+  assert.equal(accountBanBlocksRequestCreate('ban_appeal'), false);
+  assert.equal(serializedRequestLevelId(null), null);
+  assert.equal(serializedRequestLevelId(undefined), null);
+  assert.equal(serializedRequestLevelId(0), null);
+  assert.equal(serializedRequestLevelId(44), 44);
   assert.equal(REPORT_REASON_MIN_LENGTH, 10);
 });
 

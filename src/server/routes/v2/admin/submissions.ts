@@ -247,6 +247,7 @@ async function enqueueSubmissionItems(
     reason?: string | null;
     ruleIds?: number[];
     playerId?: number | null;
+    skipWarningPoints?: boolean;
   },
 ): Promise<Response> {
   try {
@@ -260,6 +261,7 @@ async function enqueueSubmissionItems(
       reason: options.reason,
       ruleIds: options.ruleIds,
       playerId: options.playerId,
+      skipWarningPoints: options.skipWarningPoints,
       user: submissionQueueActor(req),
     });
     const alreadyInFlight = result.alreadyInFlightIds.length > 0;
@@ -1142,6 +1144,7 @@ router.put(
           ruleIds: { type: 'array', items: { type: 'integer' } },
           playerId: { type: 'integer' },
           other: { type: 'boolean' },
+          skipWarningPoints: { type: 'boolean' },
         },
       },
     },
@@ -1172,10 +1175,13 @@ router.put(
       : found.row.assignedPlayerId ?? null;
     const note = optionalReasonFromBody(req.body?.note ? { reason: req.body.note } : req.body);
     const includeOther = req.body?.other === true;
+    const skipWarningPoints = req.body?.skipWarningPoints === true;
     let resolvedRuleIds = ruleIds;
     try {
       if (includeOther) resolvedRuleIds = await ensurePassOtherRuleId(ruleIds.slice(0, 29));
-      if (resolvedRuleIds.length) await assertPassRulesApplicable(resolvedRuleIds, playerId, note);
+      if (resolvedRuleIds.length) {
+        await assertPassRulesApplicable(resolvedRuleIds, playerId, note, skipWarningPoints);
+      }
     } catch (error) {
       if (error instanceof RuleActionError) return res.status(error.status).json({ error: error.message });
       throw error;
@@ -1191,6 +1197,7 @@ router.put(
       reason: note,
       ruleIds: resolvedRuleIds,
       playerId,
+      skipWarningPoints,
     });
   },
 );

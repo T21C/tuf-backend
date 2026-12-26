@@ -87,6 +87,11 @@ import {
   resolveFollowingLeaderboardFilter,
 } from '@/server/services/notifications/FollowService.js';
 import { youtubeChannelService } from '@/server/services/accounts/YouTubeChannelService.js';
+import { getSequelizeForModelGroup } from '@/config/db.js';
+import {
+  replacePlayerAliasesForPlayer,
+  validatePlayerAliasListForAdmin,
+} from '@/server/services/players/playerAliases.js';
 
 /**
  * v3 players routes — Elasticsearch-backed.
@@ -98,6 +103,7 @@ import { youtubeChannelService } from '@/server/services/accounts/YouTubeChannel
 const router: Router = Router();
 const elasticsearchService = ElasticsearchService.getInstance();
 const playerStatsService = PlayerStatsService.getInstance();
+const playersSequelize = getSequelizeForModelGroup('players');
 
 const DEFAULT_LIMIT = 30;
 const MAX_LIMIT = 100;
@@ -1087,6 +1093,90 @@ router.put(
     },
   }),
   async (req: Request, res: Response) => handleNotePut(req, res, 'player'),
+);
+
+router.patch(
+  '/me/aliases',
+  Auth.user(),
+  ApiDoc({
+    operationId: 'v3PatchPlayerMeAliases',
+    summary: 'Replace my player aliases (v3)',
+    description:
+      'Requires `playerId` on the user. Body: `aliases: string[]` (full replacement, max 100). ' +
+      'Each alias must be unique vs other players’ and creators’ names and aliases (case-insensitive), ' +
+      'and cannot match this player’s display name.',
+    tags: ['Database', 'Players', 'v3'],
+    security: ['bearerAuth'],
+    responses: {
+      200: {description: 'Updated aliases'},
+      ...standardErrorResponses404500,
+    },
+  }),
+  async (req: Request, res: Response) => {
+    const transaction = await playersSequelize.transaction();
+    let committed = false;
+    try {
+      const user = req.user;
+      if (!user?.id) {
+        await transaction.rollback();
+        return res.status(401).json({error: 'Unauthorized'});
+      }
+
+      const id = Number(user.playerId);
+      if (!Number.isFinite(id) || id <= 0) {
+        await transaction.rollback();
+        return res.status(400).json({error: 'No player profile linked to this account'});
+      }
+
+      const playerRow = await Player.findByPk(id, {
+        attributes: ['id', 'name'],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!playerRow) {
+        await transaction.rollback();
+        return res.status(404).json({error: 'Player not found'});
+      }
+
+      const displayName = String(playerRow.get('name') ?? playerRow.name ?? '');
+      const seq = Player.sequelize!;
+      const validated = await validatePlayerAliasListForAdmin(
+        seq,
+        id,
+        displayName,
+        (req.body as {aliases?: unknown}).aliases,
+      );
+      if (!validated.ok) {
+        await transaction.rollback();
+        return res.status(400).json({error: validated.error});
+      }
+
+      await replacePlayerAliasesForPlayer(id, validated.names, transaction);
+      await transaction.commit();
+      committed = true;
+      // Elasticsearch: CDC projectors (`player_aliases` ➔ indexPlayer).
+      await CacheInvalidation.invalidateUser(user.id);
+
+      const aliases = await PlayerAlias.findAll({
+        where: {playerId: id},
+        attributes: ['id', 'name'],
+        order: [['id', 'ASC']],
+      });
+
+      return res.json({
+        aliases: aliases.map((a) => ({id: a.id, name: a.name})),
+      });
+    } catch (error) {
+      if (!committed) {
+        await transaction.rollback();
+      }
+      logger.error('[v3 PATCH /players/me/aliases] failure', error);
+      return res.status(500).json({
+        error: 'Failed to update player aliases',
+        details: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
 );
 
 router.patch(
