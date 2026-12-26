@@ -81,8 +81,6 @@ export const removeAbility = (curationType: CurationTypeInput, ability: bigint):
 export const canAssignCurationType = (userFlags: bigint, curationAbilities: bigint): boolean => {
   const isSuperAdmin = (userFlags & permissionFlags.SUPER_ADMIN) !== 0n;
   if (isSuperAdmin) return true;
-  // Rating managers never assign curation types, even if a curator bit is also set.
-  if ((userFlags & permissionFlags.RATER) !== 0n) return false;
 
   // Head curators can assign all curation types
   if ((userFlags & permissionFlags.HEAD_CURATOR) !== 0n) {

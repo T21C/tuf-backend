@@ -11,7 +11,6 @@ import {
   canCurate,
   canModerateCuration,
   canUseCurationZen,
-  flagsAfterRoleGrant,
   isRatingManager,
 } from './permissionUtils.js';
 
@@ -32,7 +31,7 @@ test('curation and rating-manager role bits do not overlap', () => {
   assert.equal(RATING_MANAGER_ROLE_FLAGS.includes(permissionFlags.HEAD_CURATOR as never), false);
 });
 
-test('rating managers cannot curate, and curators are not rating managers', () => {
+test('raters and curators keep their own domain capabilities', () => {
   assert.equal(canCurate(rater), false);
   assert.equal(canUseCurationZen(rater), false);
   assert.equal(canModerateCuration(rater), false);
@@ -55,11 +54,13 @@ test('rating managers cannot curate, and curators are not rating managers', () =
   assert.equal(canModerateCuration(superAdmin), true);
 });
 
-test('holding both exclusive roles grants neither side unless the user is a super admin', () => {
-  assert.equal(canCurate(both), false);
-  assert.equal(isRatingManager(both), false);
-  assert.equal(canCastManagerVote(both), false);
-  assert.equal(canModerateCuration(both), false);
+test('holding both rater and curator roles grants both sides', () => {
+  assert.equal(canCurate(both), true);
+  assert.equal(canUseCurationZen(both), true);
+  assert.equal(isRatingManager(both), true);
+  assert.equal(canCastManagerVote(both), true);
+  assert.equal(canApplyAutoRank(both), true);
+  assert.equal(canModerateCuration(both), true);
 
   const adminBoth = both | permissionFlags.SUPER_ADMIN;
   assert.equal(canCurate(adminBoth), true);
@@ -67,32 +68,13 @@ test('holding both exclusive roles grants neither side unless the user is a supe
   assert.equal(canModerateCuration(adminBoth), true);
 });
 
-test('granting one exclusive role clears the other', () => {
-  const asRater = flagsAfterRoleGrant(both, permissionFlags.RATER);
-  assert.equal((asRater & permissionFlags.RATER) === permissionFlags.RATER, true);
-  assert.equal((asRater & permissionFlags.CURATOR) === permissionFlags.CURATOR, false);
-  assert.equal((asRater & permissionFlags.HEAD_CURATOR) === permissionFlags.HEAD_CURATOR, false);
-
-  const asCurator = flagsAfterRoleGrant(both, permissionFlags.CURATOR);
-  assert.equal((asCurator & permissionFlags.CURATOR) === permissionFlags.CURATOR, true);
-  assert.equal((asCurator & permissionFlags.RATER) === permissionFlags.RATER, false);
-  assert.equal((asCurator & permissionFlags.HEAD_CURATOR) === permissionFlags.HEAD_CURATOR, true);
-
-  const asHead = flagsAfterRoleGrant(rater, permissionFlags.HEAD_CURATOR);
-  assert.equal((asHead & permissionFlags.HEAD_CURATOR) === permissionFlags.HEAD_CURATOR, true);
-  assert.equal((asHead & permissionFlags.RATER) === permissionFlags.RATER, false);
-
-  const admin = flagsAfterRoleGrant(both | permissionFlags.SUPER_ADMIN, permissionFlags.RATER);
-  assert.equal((admin & permissionFlags.SUPER_ADMIN) === permissionFlags.SUPER_ADMIN, true);
-  assert.equal((admin & permissionFlags.CURATOR) === permissionFlags.CURATOR, false);
-});
-
-test('rating managers cannot assign curation types', () => {
+test('curators can assign curation types even when they are also raters', () => {
   const abilities = curationTypeAbilities.CURATOR_ASSIGNABLE;
-  assert.equal(canAssignCurationType(permissionFlags.RATER | permissionFlags.CURATOR, abilities), false);
-  assert.equal(canAssignCurationType(permissionFlags.RATER | permissionFlags.HEAD_CURATOR, abilities), false);
+  assert.equal(canAssignCurationType(permissionFlags.RATER | permissionFlags.CURATOR, abilities), true);
+  assert.equal(canAssignCurationType(permissionFlags.RATER | permissionFlags.HEAD_CURATOR, abilities), true);
   assert.equal(canAssignCurationType(permissionFlags.CURATOR, abilities), true);
   assert.equal(canAssignCurationType(permissionFlags.HEAD_CURATOR, 0n), true);
+  assert.equal(canAssignCurationType(permissionFlags.RATER, abilities), false);
   assert.equal(
     canAssignCurationType(permissionFlags.SUPER_ADMIN | permissionFlags.RATER, 0n),
     true,

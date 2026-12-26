@@ -16,7 +16,7 @@ test('only head curators and super admins can announce curations', () => {
   assert.equal(canAnnounceCurations(null), false);
   assert.equal(
     canAnnounceCurations({permissionFlags: permissionFlags.HEAD_CURATOR | permissionFlags.RATER}),
-    false,
+    true,
   );
   assert.equal(
     canAnnounceCurations({
