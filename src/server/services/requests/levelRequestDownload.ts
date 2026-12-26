@@ -45,6 +45,14 @@ export class DownloadAttachError extends Error {
   }
 }
 
+function downloadRequestLevelId(request: LevelRequest): number {
+  const levelId = request.levelId;
+  if (levelId == null || !Number.isInteger(levelId) || levelId <= 0) {
+    throw new DownloadAttachError(404, 'missing_level', 'Level not found');
+  }
+  return levelId;
+}
+
 export type DownloadSelection = {
   requiresLevelSelection?: boolean;
   fileId?: string;
@@ -222,6 +230,7 @@ export async function acceptStagedDownload(
 ): Promise<void> {
   const staged = readStagedDownload(request.payload);
   if (!staged) return;
+  const levelId = downloadRequestLevelId(request);
   if (staged.requiresLevelSelection) {
     throw new DownloadAttachError(409, 'chart_required', 'Choose a chart from this zip before accepting');
   }
@@ -251,7 +260,7 @@ export async function acceptStagedDownload(
     if (!lockedRequest || lockedRequest.status !== 'pending') {
       throw new DownloadAttachError(409, 'action', 'That action is not available for this request');
     }
-    const fresh = await Level.findByPk(request.levelId, {transaction: t, lock: t.LOCK.UPDATE});
+    const fresh = await Level.findByPk(levelId, {transaction: t, lock: t.LOCK.UPDATE});
     if (!fresh) throw new DownloadAttachError(404, 'missing_level', 'Level not found');
     swap.previousUrl = typeof fresh.dlLink === 'string' ? fresh.dlLink : null;
     swap.previousFileId = fresh.fileId ?? null;
@@ -277,10 +286,10 @@ export async function acceptStagedDownload(
   await request.reload();
 
   try {
-    await applyLevelChartStatsFromCdn(request.levelId);
+    await applyLevelChartStatsFromCdn(levelId);
   } catch (chartSyncError) {
     logger.warn('Failed to sync chart stats after download request accept', {
-      levelId: request.levelId,
+      levelId,
       error: chartSyncError instanceof Error ? chartSyncError.message : String(chartSyncError),
     });
   }
@@ -295,12 +304,12 @@ export async function acceptStagedDownload(
         files = extractZipFilesSnapshot(metadata, levelFiles);
       } catch (metadataError) {
         logger.warn('Failed to load CDN metadata for download request file hook', {
-          levelId: request.levelId,
+          levelId,
           fileId: staged.fileId,
           error: metadataError instanceof Error ? metadataError.message : String(metadataError),
         });
       }
-      const afterStats = await Level.findByPk(request.levelId, {
+      const afterStats = await Level.findByPk(levelId, {
         attributes: ['bpm', 'tilecount', 'midspinCount', 'autoTileCount', 'levelLengthInMs'],
       });
       const snapshot = {
@@ -316,7 +325,7 @@ export async function acceptStagedDownload(
         await logLevelFileUpdateHook({
           originalPath: swap.previousUrl,
           newPath: staged.value,
-          levelId: request.levelId,
+          levelId,
           previousSource,
           oldChartStats: oldChartStatsForPreviousSource(previousSource, swap.oldStats),
           ...snapshot,
@@ -324,7 +333,7 @@ export async function acceptStagedDownload(
       } else {
         await logLevelFileUploadHook({
           filePath: staged.value,
-          levelId: request.levelId,
+          levelId,
           ...snapshot,
         }, actor);
       }
@@ -338,7 +347,7 @@ export async function acceptStagedDownload(
       await cdnService.deleteFileForStoredUrl(swap.previousUrl, swap.previousFileId);
     } catch (cleanupError) {
       logger.error('Failed to delete previous CDN file after download request accept', {
-        levelId: request.levelId,
+        levelId,
         previousFileId: swap.previousFileId,
         newFileId: staged.fileId,
         error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
@@ -347,13 +356,13 @@ export async function acceptStagedDownload(
   }
 
   try {
-    const tagResult = await tagAssignmentService.refreshAutoTags(request.levelId);
+    const tagResult = await tagAssignmentService.refreshAutoTags(levelId);
     if (tagResult.assignedTags.length > 0 || tagResult.removedTags.length > 0) {
-      await elasticsearchService.reindexLevels([request.levelId]);
+      await elasticsearchService.reindexLevels([levelId]);
     }
   } catch (tagError) {
     logger.warn('Failed to refresh auto tags after download request accept', {
-      levelId: request.levelId,
+      levelId,
       error: tagError instanceof Error ? tagError.message : String(tagError),
     });
   }

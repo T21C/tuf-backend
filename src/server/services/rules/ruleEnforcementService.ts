@@ -15,6 +15,7 @@ import {logger} from '@/server/services/core/LoggerService.js';
 import {
   finalizePlayerBanSideEffects,
   setPlayerBanStatus,
+  type SanctionCloseReason,
 } from '@/server/services/accounts/PlayerBanService.js';
 import {safeTransactionRollback} from '@/misc/utils/Utility.js';
 import {ensurePassOtherRuleId, loadPassPolicy} from '@/server/services/rules/ruleCatalogService.js';
@@ -482,6 +483,54 @@ export async function releaseExpiredPlayerBan(playerId: number, now = new Date()
   if (banPlayer?.isBanned) await evaluatePlayerWarnings(playerId, now);
 }
 
+export type PardonPlayerBanOptions = {
+  actorId: string | null;
+  closeReason?: SanctionCloseReason;
+  resetLadder?: boolean;
+  setPermanentAppealUsed?: boolean;
+  transaction?: Transaction;
+};
+
+/** Close the open sanction, spend counting warnings, and clear the account ban. */
+export async function pardonPlayerBan(
+  playerId: number,
+  options: PardonPlayerBanOptions,
+): Promise<Player> {
+  const transaction = options.transaction ?? await sequelize.transaction();
+  const ownsTransaction = !options.transaction;
+  const closeReason = options.closeReason ?? 'pardon';
+  try {
+    const player = await Player.findByPk(playerId, {transaction, lock: transaction.LOCK.UPDATE});
+    if (!player) throw new RuleActionError(404, 'Player not found');
+    await RuleIncident.update(
+      {status: 'spent'},
+      {where: {playerId, status: {[Op.in]: ['pending', 'active']}}, transaction},
+    );
+    const playerPatch: Record<string, unknown> = {};
+    if (options.resetLadder) playerPatch.passWarningBanCount = 0;
+    if (options.setPermanentAppealUsed) playerPatch.passPermanentAppealUsed = true;
+    if (Object.keys(playerPatch).length) {
+      await player.update(playerPatch, {transaction});
+    }
+    const updated = await setPlayerBanStatus(
+      playerId,
+      {isBanned: false},
+      transaction,
+      {recordManualSanction: false, sanctionCloseReason: closeReason, actorId: options.actorId},
+    );
+    if (ownsTransaction) {
+      await transaction.commit();
+      await finalizePlayerBanSideEffects(updated).catch((error) => {
+        logger.warn('Failed to refresh leaderboards after a ban pardon', error);
+      });
+    }
+    return updated;
+  } catch (error) {
+    if (ownsTransaction) await safeTransactionRollback(transaction);
+    throw error;
+  }
+}
+
 export async function appealPermanentBan(playerId: number, actorId: string | null): Promise<Player> {
   const transaction = await sequelize.transaction();
   try {
@@ -504,22 +553,13 @@ export async function appealPermanentBan(playerId: number, actorId: string | nul
       lock: transaction.LOCK.UPDATE,
     });
     if (!sanction) throw new RuleActionError(400, 'This ban has no appeal');
-    const now = new Date();
-    await sanction.update({closedAt: now, closeReason: 'appeal'}, {transaction});
-    await RuleIncident.update(
-      {status: 'spent'},
-      {where: {playerId, status: {[Op.in]: ['pending', 'active']}}, transaction},
-    );
-    await player.update({
-      passWarningBanCount: 0,
-      passPermanentAppealUsed: true,
-    }, {transaction});
-    const updated = await setPlayerBanStatus(
-      playerId,
-      {isBanned: false},
+    const updated = await pardonPlayerBan(playerId, {
+      actorId,
+      closeReason: 'appeal',
+      resetLadder: true,
+      setPermanentAppealUsed: true,
       transaction,
-      {recordManualSanction: false, sanctionCloseReason: 'appeal', actorId},
-    );
+    });
     await transaction.commit();
     await finalizePlayerBanSideEffects(updated).catch((error) => {
       logger.warn('Failed to refresh leaderboards after a ban appeal', error);

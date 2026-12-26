@@ -9,7 +9,7 @@ export type LevelRequestPayload = Record<string, unknown>;
 class LevelRequest extends Model {
   declare id: number;
   declare type: LevelRequestType;
-  declare levelId: number;
+  declare levelId: number | null;
   declare requesterUserId: string;
   declare status: LevelRequestStatus;
   declare reason: string;
@@ -40,7 +40,7 @@ LevelRequest.init(
     },
     levelId: {
       type: DataTypes.INTEGER,
-      allowNull: false,
+      allowNull: true,
     },
     requesterUserId: {
       type: DataTypes.UUID,

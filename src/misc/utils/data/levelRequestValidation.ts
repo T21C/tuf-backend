@@ -8,6 +8,7 @@ export const LEVEL_REQUEST_TYPES = [
   'curation_rerate',
   'level_report',
   'pass_report',
+  'ban_appeal',
 ] as const;
 
 export const REPORT_REQUEST_TYPES = ['level_report', 'pass_report'] as const;
@@ -107,6 +108,55 @@ export function isRerateCooldownType(type: string): type is 'rerate' | 'curation
 
 export function isReportRequestType(type: string): type is 'level_report' | 'pass_report' {
   return type === 'level_report' || type === 'pass_report';
+}
+
+export function isBanAppealRequestType(type: string): type is 'ban_appeal' {
+  return type === 'ban_appeal';
+}
+
+export function isEvidenceRequestType(
+  type: string,
+): type is 'level_report' | 'pass_report' | 'ban_appeal' {
+  return isReportRequestType(type) || isBanAppealRequestType(type);
+}
+
+/** Ban appeals are created while the account is banned. Other types stay blocked. */
+export function accountBanBlocksRequestCreate(type: string): boolean {
+  return !isBanAppealRequestType(type);
+}
+
+/** Ban appeals have no chart. Serialize must not look up a level. */
+export function serializedRequestLevelId(levelId: number | null | undefined): number | null {
+  return levelId == null || !Number.isInteger(levelId) || levelId <= 0 ? null : levelId;
+}
+
+export type BanAppealStanding = {
+  eligible: boolean;
+  used: boolean;
+  pendingRequestId: number | null;
+};
+
+/** Withdrawn does not consume the once-per-ban slot. */
+export function banAppealConsumesSlot(status: string): boolean {
+  const canonical = canonicalLevelRequestStatus(status);
+  return canonical != null && canonical !== 'withdrawn';
+}
+
+export function classifyBanAppealStanding(options: {
+  banned: boolean;
+  matching: Array<{id: number; status: string}>;
+}): BanAppealStanding {
+  if (!options.banned) {
+    return {eligible: false, used: false, pendingRequestId: null};
+  }
+  const pending = options.matching.find((row) => canonicalLevelRequestStatus(row.status) === 'pending');
+  if (pending) {
+    return {eligible: false, used: false, pendingRequestId: pending.id};
+  }
+  if (options.matching.some((row) => banAppealConsumesSlot(row.status))) {
+    return {eligible: false, used: true, pendingRequestId: null};
+  }
+  return {eligible: true, used: false, pendingRequestId: null};
 }
 
 export function normalizeReportEvidenceUrls(raw: unknown): string[] {
@@ -282,6 +332,9 @@ export function actionsForRequest(
 ): LevelRequestAction[] {
   const canonical = canonicalLevelRequestStatus(status);
   if (!canonical) return [];
+  if (type === 'ban_appeal') {
+    return canonical === 'pending' ? ['accept', 'reject'] : [];
+  }
   const hasThread = Boolean(flags?.discordMessageUrl);
   const threadClosed = type === 'rerate' && Boolean(flags?.discordThreadClosed);
   const postFailed = Boolean(flags?.discordPostError);

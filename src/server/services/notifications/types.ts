@@ -100,7 +100,7 @@ export const requestUpdatedPayloadSchema = z.object({
   requestId: z.number().int().positive(),
   requestType: z.string(),
   status: z.string(),
-  levelId: z.number().int().positive(),
+  levelId: z.number().int().positive().nullable(),
   song: z.string().nullable(),
   artist: z.string().nullable(),
   suffix: z.string().nullable().optional(),

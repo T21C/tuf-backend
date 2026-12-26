@@ -21,6 +21,7 @@ export const CLIENT_PREFERENCE_KEYS = {
   PERFORMANCE_DISABLE_OPTIONAL_ANIMATIONS: 'performance.disableOptionalAnimations',
   DISPLAY_HIDDEN_LEVEL_CARD_TAG_IDS: 'display.hiddenLevelCardTagIds',
   PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID: 'account.passWarningsBanner.dismissedIncidentId',
+  BAN_BANNER_DISMISSED_KEY: 'account.banBanner.dismissedKey',
 } as const;
 
 export type ClientPreferenceKey =
@@ -59,6 +60,7 @@ export type ClientPreferencesPayload = {
   [CLIENT_PREFERENCE_KEYS.PERFORMANCE_DISABLE_OPTIONAL_ANIMATIONS]?: boolean;
   [CLIENT_PREFERENCE_KEYS.DISPLAY_HIDDEN_LEVEL_CARD_TAG_IDS]?: number[];
   [CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID]?: number;
+  [CLIENT_PREFERENCE_KEYS.BAN_BANNER_DISMISSED_KEY]?: string;
 };
 
 export const ALLOWED_CLIENT_PREFERENCE_KEYS = new Set<string>(
@@ -82,9 +84,14 @@ export type ConfirmShortcut = (typeof CONFIRM_SHORTCUTS)[number];
 
 /** Slug stored for the pass-rules era a player has acknowledged. The current era is chosen on the client until admins assign it. */
 const PASS_RULES_ERA_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const BAN_BANNER_KEY = /^(sanction:\d+|until:[0-9T:.Z-]+|permanent)$/;
 
 function isPassRulesEraSlug(value: unknown): value is string {
   return typeof value === 'string' && PASS_RULES_ERA_SLUG.test(value);
+}
+
+function isBanBannerKey(value: unknown): value is string {
+  return typeof value === 'string' && BAN_BANNER_KEY.test(value);
 }
 
 export class ClientPreferenceError extends Error {
@@ -237,6 +244,15 @@ export function sanitizeClientPreferencePatch(
         throw new ClientPreferenceError(`${key} must be a non-negative integer`);
       }
       patch[CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID] = id;
+      continue;
+    }
+
+    if (key === CLIENT_PREFERENCE_KEYS.BAN_BANNER_DISMISSED_KEY) {
+      if (!isBanBannerKey(raw)) {
+        throw new ClientPreferenceError(`${key} must be a ban key`);
+      }
+      patch[CLIENT_PREFERENCE_KEYS.BAN_BANNER_DISMISSED_KEY] = raw;
+      continue;
     }
   }
 

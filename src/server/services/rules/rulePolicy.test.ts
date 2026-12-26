@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   composeActionReason,
   countActivePoints,
+  currentBanKey,
   decideThreshold,
   hasWarningStackingLock,
   incidentReasonLine,
@@ -138,4 +139,19 @@ test('missing translations fall back to English', () => {
   assert.equal(pickLocale(rows, 'jp')?.title, 'Japanese');
   assert.equal(pickLocale(rows, 'kr')?.title, 'English');
   assert.equal(pickLocale(rows, 'us')?.title, 'English');
+});
+
+test('current ban key uses the open sanction then until or permanent', () => {
+  const now = new Date('2026-06-01T00:00:00.000Z');
+  assert.equal(currentBanKey({isBanned: false}, 4, now), null);
+  assert.equal(currentBanKey({isBanned: true, bannedUntil: null}, 12, now), 'sanction:12');
+  assert.equal(
+    currentBanKey({isBanned: true, bannedUntil: '2026-07-01T00:00:00.000Z'}, null, now),
+    'until:2026-07-01T00:00:00.000Z',
+  );
+  assert.equal(currentBanKey({isBanned: true, bannedUntil: null}, null, now), 'permanent');
+  assert.equal(
+    currentBanKey({isBanned: true, bannedUntil: '2026-01-01T00:00:00.000Z'}, 9, now),
+    null,
+  );
 });

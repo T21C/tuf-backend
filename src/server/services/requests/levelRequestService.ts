@@ -16,6 +16,7 @@ import CurationType from '@/models/curations/CurationType.js';
 import User from '@/models/auth/User.js';
 import Player from '@/models/players/Player.js';
 import Pass from '@/models/passes/Pass.js';
+import PlayerSanction from '@/models/rules/PlayerSanction.js';
 import {permissionFlags} from '@/config/constants.js';
 import {logger} from '@/server/services/core/LoggerService.js';
 import {canCurate, hasFlag, isRatingManager} from '@/misc/utils/auth/permissionUtils.js';
@@ -38,6 +39,8 @@ import {
 } from '@/server/services/requests/levelRequestDownload.js';
 import {sseManager, SSE_SOURCES} from '@/misc/utils/server/sse.js';
 import {isBannedUntilExpired, isPermissionBanActive} from '@/server/services/accounts/playerBanUtils.js';
+import {pardonPlayerBan, RuleActionError} from '@/server/services/rules/ruleEnforcementService.js';
+import {banStateOf, currentBanKey} from '@/server/services/rules/rulePolicy.js';
 import {notificationService} from '@/server/services/notifications/NotificationService.js';
 import {NOTIFICATION_TYPES} from '@/server/services/notifications/types.js';
 import {ensureOpenRating} from '@/server/services/ratings/openRatingService.js';
@@ -72,7 +75,12 @@ import {
   isLevelRequestAction,
   isLevelRequestStatus,
   isLevelRequestType,
+  classifyBanAppealStanding,
+  isBanAppealRequestType,
+  isEvidenceRequestType,
   isReportRequestType,
+  accountBanBlocksRequestCreate,
+  serializedRequestLevelId,
   REPORT_OTHER_SLUG,
   REPORT_REASON_MIN_LENGTH,
   REPORT_EVIDENCE_MAX_FILES,
@@ -137,6 +145,14 @@ export class LevelRequestError extends Error {
   }
 }
 
+function requestLevelId(request: LevelRequest): number {
+  const levelId = request.levelId;
+  if (levelId == null || !Number.isInteger(levelId) || levelId <= 0) {
+    throw new LevelRequestError(400, 'missing_level', 'Level not found');
+  }
+  return levelId;
+}
+
 type Viewer = {
   id: string;
   playerId?: number | null;
@@ -176,13 +192,59 @@ async function loadViewerPlayer(user: Viewer): Promise<Player | null> {
   return Player.findByPk(user.playerId, {attributes: ['id', 'bannedUntil', 'rerateRequestBannedUntil', 'isBanned']});
 }
 
-function assertAccountAllowed(user: Viewer, player: Player | null) {
+function assertEmailVerified(user: Viewer) {
   if (!hasFlag(viewerFlags(user), permissionFlags.EMAIL_VERIFIED)) {
     throw new LevelRequestError(403, 'email', 'Email verification is required');
   }
+}
+
+function assertAccountAllowed(user: Viewer, player: Player | null, type?: LevelRequestType) {
+  assertEmailVerified(user);
+  if (type && !accountBanBlocksRequestCreate(type)) return;
   if (isPermissionBanActive(viewerFlags(user), player?.bannedUntil ?? null)) {
     throw new LevelRequestError(403, 'account_ban', 'This account is banned');
   }
+}
+
+async function openPlayerSanctionId(playerId: number): Promise<number | null> {
+  const sanction = await PlayerSanction.findOne({
+    where: {playerId, closedAt: null},
+    attributes: ['id'],
+    order: [['id', 'DESC']],
+  });
+  return sanction?.id ?? null;
+}
+
+function banKeyOfPayload(payload: Record<string, unknown> | null | undefined): string {
+  return typeof payload?.banKey === 'string' ? payload.banKey : '';
+}
+
+export async function banAppealStandingFor(
+  userId: string,
+  player: {id: number; isBanned: boolean; bannedUntil: Date | string | null} | null,
+): Promise<{
+  banKey: string | null;
+  eligible: boolean;
+  used: boolean;
+  pendingRequestId: number | null;
+}> {
+  if (!player) {
+    return {banKey: null, eligible: false, used: false, pendingRequestId: null};
+  }
+  const sanctionId = player.isBanned ? await openPlayerSanctionId(player.id) : null;
+  const banKey = currentBanKey(player, sanctionId);
+  if (!banKey) {
+    return {banKey: null, eligible: false, used: false, pendingRequestId: null};
+  }
+  const rows = await LevelRequest.findAll({
+    where: {type: 'ban_appeal', requesterUserId: userId},
+    attributes: ['id', 'status', 'payload'],
+    order: [['id', 'DESC']],
+  });
+  const matching = rows
+    .filter((row) => banKeyOfPayload(row.payload) === banKey)
+    .map((row) => ({id: row.id, status: row.status}));
+  return {banKey, ...classifyBanAppealStanding({banned: true, matching})};
 }
 
 function assertRerateBanClear(user: Viewer, player: Player | null) {
@@ -474,16 +536,17 @@ async function refreshRatingSurfaces(levelId: number) {
 }
 
 async function publishRequestRating(request: LevelRequest) {
-  await refreshRatingSurfaces(request.levelId);
+  const levelId = requestLevelId(request);
+  await refreshRatingSurfaces(levelId);
   if (!request.linkedRatingId) return;
   await CacheInvalidation.invalidateTag('admin:ratings').catch((error) => {
     logger.error('Failed to invalidate rating cache after a request thread change', error);
   });
-  await broadcastRatingUpsert(request.linkedRatingId, request.levelId);
+  await broadcastRatingUpsert(request.linkedRatingId, levelId);
 }
 
 async function syncRequestThreadMode(request: LevelRequest, mode: 'discord' | 'website') {
-  const level = await Level.findByPk(request.levelId);
+  const level = await Level.findByPk(requestLevelId(request));
   if (!level?.toRate) return;
   const rating = request.linkedRatingId
     ? await Rating.findByPk(request.linkedRatingId)
@@ -796,7 +859,7 @@ async function buildPayload(type: LevelRequestType, body: Record<string, unknown
 }
 
 function readReason(type: LevelRequestType, raw: unknown, extra?: {required?: boolean}): string {
-  const required = extra?.required ?? (type === 'rerate' || type === 'curation_rerate' || isReportRequestType(type));
+  const required = extra?.required ?? (type === 'rerate' || type === 'curation_rerate' || isEvidenceRequestType(type));
   const parsed = parseLargeText(raw, {required, label: 'Reason'});
   if (!parsed.ok) {
     throw new LevelRequestError(
@@ -806,7 +869,7 @@ function readReason(type: LevelRequestType, raw: unknown, extra?: {required?: bo
       {max: parsed.max},
     );
   }
-  if (isReportRequestType(type) && parsed.value.length < REPORT_REASON_MIN_LENGTH) {
+  if (isEvidenceRequestType(type) && parsed.value.length < REPORT_REASON_MIN_LENGTH) {
     throw new LevelRequestError(
       400,
       'reason_min',
@@ -844,11 +907,13 @@ async function notifyRequester(
   if (event === 'status' && (status === 'pending' || status === 'withdrawn')) return;
 
   const [level, actorName] = await Promise.all([
-    Level.findByPk(request.levelId, {
-      attributes: ['id', 'song', 'artist', 'suffix', 'diffId'],
-      include: [{model: Difficulty, as: 'difficulty', attributes: ['name'], required: false}],
-      transaction: options?.transaction,
-    }),
+    request.levelId
+      ? Level.findByPk(request.levelId, {
+        attributes: ['id', 'song', 'artist', 'suffix', 'diffId'],
+        include: [{model: Difficulty, as: 'difficulty', attributes: ['name'], required: false}],
+        transaction: options?.transaction,
+      })
+      : Promise.resolve(null),
     actorDisplayName(options?.actor, options?.transaction),
   ]);
   const previousDifficulty = typeof request.payload?.frozenDiffName === 'string'
@@ -862,7 +927,10 @@ async function notifyRequester(
     options?.transaction,
   ) || level?.difficulty?.name || null;
   const isReport = isReportRequestType(request.type);
-  const includeNote = event === 'note' || status === 'rejected' || (isReport && status === 'completed');
+  const includeNote = event === 'note'
+    || status === 'rejected'
+    || (isReport && status === 'completed')
+    || (isBanAppealRequestType(request.type) && (status === 'completed' || status === 'accepted'));
   const ruleTitle = typeof request.payload?.ruleTitle === 'string' ? request.payload.ruleTitle : null;
 
   await notificationService.notify({
@@ -872,7 +940,7 @@ async function notifyRequester(
       requestType: request.type,
       status,
       event,
-      levelId: request.levelId,
+      levelId: serializedRequestLevelId(request.levelId),
       song: level?.song ?? null,
       artist: level?.artist ?? null,
       suffix: level?.suffix ?? null,
@@ -963,7 +1031,9 @@ export async function serializeLevelRequest(
   const includeLevelCredits = options?.includeCredits === true
     || request.type === 'info_change'
     || request.type === 'rerate';
-  const level = await Level.findByPk(request.levelId, {
+  const levelId = serializedRequestLevelId(request.levelId);
+  const level = levelId
+    ? await Level.findByPk(levelId, {
     attributes: ['id', 'song', 'songId', 'suffix', 'artist', 'videoLink', 'dlLink', 'description', 'teamId', 'diffId', 'baseScore', 'ppBaseScore', 'xaccCurveMeta', 'tilecount', 'isDeleted', 'isHidden'],
     include: [
       {model: Difficulty, as: 'difficulty', attributes: ['id', 'name', 'icon', 'emoji', 'baseScore'], required: false},
@@ -978,7 +1048,8 @@ export async function serializeLevelRequest(
         },
       ] : []),
     ],
-  });
+  })
+    : null;
   const payload = request.payload || {};
   const reportedPassId = request.type === 'pass_report' ? Number(payload.passId) : 0;
   const reportedPassRow = reportedPassId > 0
@@ -1026,14 +1097,17 @@ export async function serializeLevelRequest(
     hasFlag(viewerFlags(viewer), permissionFlags.CURATOR) ||
     hasFlag(viewerFlags(viewer), permissionFlags.HEAD_CURATOR)
   );
-  const levelTagIds = request.type === 'tag' ? await assignableLevelTagIds(request.levelId) : undefined;
-  const levelCurationTypeIds = request.type === 'curation' || request.type === 'curation_rerate'
+  const levelTagIds = request.type === 'tag' && request.levelId
+    ? await assignableLevelTagIds(request.levelId)
+    : undefined;
+  const levelCurationTypeIds = (request.type === 'curation' || request.type === 'curation_rerate') && request.levelId
     ? await currentCurationTypeIds(request.levelId)
     : undefined;
 
   return {
     id: request.id,
     type: request.type,
+    levelId,
     status: canonicalLevelRequestStatus(request.status) || request.status,
     availableActions: canManageRequestType(viewer, request.type)
       ? actionsForRequest(request.type, request.status, {
@@ -1130,12 +1204,14 @@ export async function serializeLevelRequest(
             }),
           } : {}),
         }
-      : {
-          id: request.levelId,
+      : (levelId
+        ? {
+          id: levelId,
           missing: true,
           ...(levelTagIds !== undefined ? {tagIds: levelTagIds} : {}),
           ...(levelCurationTypeIds !== undefined ? {curationTypeIds: levelCurationTypeIds} : {}),
-        },
+        }
+        : null),
     comparisons: Array.isArray(payload.comparisons)
       ? payload.comparisons.map((row) => {
           const snap = row as {levelId: number; diffId: number | null; diffName: string | null};
@@ -1170,7 +1246,9 @@ export async function serializeLevelRequest(
           topDiff: options?.includePass === false ? null : await requesterTopDiff(requester.playerId),
         }
       : {id: request.requesterUserId, username: null, nickname: null, playerId: null, avatarUrl: null, avatarIsGif: false, topDiff: null},
-    bestPass: options?.includePass === false ? null : await bestVisiblePass(request.requesterUserId, request.levelId, viewer),
+    bestPass: options?.includePass === false || !request.levelId
+      ? null
+      : await bestVisiblePass(request.requesterUserId, request.levelId, viewer),
     lastActor: await serializeUserPreview(request.lastActorUserId),
     showInternal,
   };
@@ -1212,6 +1290,9 @@ export async function createLevelRequest(
     throw new LevelRequestError(400, 'type', 'Unknown request type');
   }
   const type = body.type;
+  if (isBanAppealRequestType(type)) {
+    throw new LevelRequestError(400, 'type', 'Submit a ban appeal without a level');
+  }
   const player = await loadViewerPlayer(user);
   assertAccountAllowed(user, player);
   if (type === 'rerate') assertRerateBanClear(user, player);
@@ -1276,6 +1357,61 @@ export async function createLevelRequest(
   });
 }
 
+export async function createBanAppealRequest(
+  user: Viewer,
+  body: Record<string, unknown>,
+  evidenceFiles: Express.Multer.File[] = [],
+) {
+  if (!user.playerId) {
+    throw new LevelRequestError(400, 'missing_player', 'A player profile is required to appeal a ban');
+  }
+  const player = await Player.findByPk(user.playerId, {
+    attributes: ['id', 'isBanned', 'bannedUntil'],
+  });
+  if (!player) {
+    throw new LevelRequestError(400, 'missing_player', 'A player profile is required to appeal a ban');
+  }
+  assertAccountAllowed(user, player, 'ban_appeal');
+  const standing = await banAppealStandingFor(user.id, player);
+  if (!standing.banKey) {
+    throw new LevelRequestError(403, 'not_banned', 'This account is not banned');
+  }
+  if (standing.pendingRequestId) {
+    throw new LevelRequestError(409, 'open_appeal', 'A ban appeal is already pending', {
+      requestId: standing.pendingRequestId,
+    });
+  }
+  if (standing.used) {
+    throw new LevelRequestError(409, 'appeal_used', 'This ban has already been appealed');
+  }
+  const reason = readReason('ban_appeal', body.reason);
+  let uploadedEvidenceUrls: string[] = [];
+  let saved = false;
+  try {
+    const attached = await attachReportEvidence(
+      {banKey: standing.banKey},
+      body,
+      evidenceFiles,
+      null,
+    );
+    uploadedEvidenceUrls = attached.uploadedUrls;
+    const request = await LevelRequest.create({
+      type: 'ban_appeal',
+      levelId: null,
+      requesterUserId: user.id,
+      status: 'pending',
+      reason,
+      payload: attached.payload,
+      immediateSettle: false,
+    });
+    saved = true;
+    return {request: await serializeLevelRequest(request, user)};
+  } catch (err) {
+    if (!saved) await deleteReportEvidenceUrls(uploadedEvidenceUrls);
+    throw err;
+  }
+}
+
 export async function updateOwnLevelRequest(
   user: Viewer,
   requestId: number,
@@ -1286,6 +1422,34 @@ export async function updateOwnLevelRequest(
   if (!request) throw new LevelRequestError(404, 'missing', 'Request not found');
   if (request.requesterUserId !== user.id) throw new LevelRequestError(403, 'forbidden', 'You cannot edit this request');
   if (request.status !== 'pending') throw new LevelRequestError(409, 'locked', 'Only a pending request can be edited');
+  if (isBanAppealRequestType(request.type)) {
+    const reason = body.reason === undefined
+      ? readReason(request.type, request.reason)
+      : readReason(request.type, body.reason);
+    let uploadedEvidenceUrls: string[] = [];
+    let removedEvidenceUrls: string[] = [];
+    let saved = false;
+    try {
+      const attached = await attachReportEvidence(
+        {banKey: banKeyOfPayload(request.payload)},
+        {...request.payload, ...body, reason},
+        evidenceFiles,
+        request.payload,
+      );
+      uploadedEvidenceUrls = attached.uploadedUrls;
+      removedEvidenceUrls = attached.removedUrls;
+      await request.update({reason, payload: attached.payload});
+      saved = true;
+      await deleteReportEvidenceUrls(removedEvidenceUrls);
+      return {request: await serializeLevelRequest(request, user)};
+    } catch (err) {
+      if (!saved) await deleteReportEvidenceUrls(uploadedEvidenceUrls);
+      throw err;
+    }
+  }
+  if (!request.levelId) {
+    throw new LevelRequestError(400, 'missing_level', 'Level not found');
+  }
   const level = await loadLevelOrThrow(request.levelId);
   if (request.type === 'rerate') {
     assertNotReferenceLevel(await levelIsReference(request.levelId));
@@ -1296,7 +1460,7 @@ export async function updateOwnLevelRequest(
     assertNotOnCurationPage(level);
   }
   const reason = body.reason === undefined
-    ? (isReportRequestType(request.type) ? readReason(request.type, request.reason) : request.reason)
+    ? (isEvidenceRequestType(request.type) ? readReason(request.type, request.reason) : request.reason)
     : readReason(request.type, body.reason);
   const nextKind = request.type === 'info_change'
     ? (typeof body.kind === 'string' ? body.kind : request.payload?.kind)
@@ -1322,7 +1486,7 @@ export async function updateOwnLevelRequest(
           if (typeof previousFrozenId === 'number') payload.frozenDiffId = previousFrozenId;
           if (typeof previousFrozenName === 'string') payload.frozenDiffName = previousFrozenName;
         }
-        if (isReportRequestType(request.type)) {
+        if (isEvidenceRequestType(request.type)) {
           const attached = await attachReportEvidence(payload, nextBody, evidenceFiles, request.payload);
           payload = attached.payload;
           uploadedEvidenceUrls = attached.uploadedUrls;
@@ -1526,6 +1690,10 @@ export async function levelRequestEligibility(
     levelIsReference(level.id),
   ]);
   for (const type of types) {
+    if (isBanAppealRequestType(type)) {
+      result[type] = {allowed: false, code: 'type'};
+      continue;
+    }
     try {
       assertAccountAllowed(user, player);
       if (type === 'rerate') {
@@ -1615,6 +1783,39 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
   if (internalNote !== undefined) notePatch.internalNote = internalNote;
 
   if (action === 'accept') {
+    if (isBanAppealRequestType(request.type)) {
+      const requester = await User.findByPk(request.requesterUserId, {attributes: ['id', 'playerId']});
+      if (!requester?.playerId) {
+        throw new LevelRequestError(400, 'missing_player', 'This requester has no player profile');
+      }
+      const player = await Player.findByPk(requester.playerId, {
+        attributes: ['id', 'isBanned', 'bannedUntil'],
+      });
+      if (!player) {
+        throw new LevelRequestError(400, 'missing_player', 'This requester has no player profile');
+      }
+      const isPermanent = banStateOf(player) === 'permanent';
+      try {
+        await pardonPlayerBan(requester.playerId, {
+          actorId: user.id,
+          closeReason: 'request_pardon',
+          resetLadder: false,
+          setPermanentAppealUsed: isPermanent,
+        });
+      } catch (error) {
+        if (error instanceof RuleActionError) {
+          throw new LevelRequestError(error.status, 'pardon', error.message);
+        }
+        throw error;
+      }
+      await request.update(withLastActor(user, {
+        ...notePatch,
+        status: 'completed',
+        resolvedAt: request.resolvedAt || new Date(),
+      }));
+      await notifyRequester(request, {actor: user});
+      return serializeLevelRequest(request, user);
+    }
     let staged: ReturnType<typeof readStagedDownload> = null;
     try {
       staged = readStagedDownload(request.payload);
@@ -1632,7 +1833,7 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
       try {
         transaction = await sequelize.transaction();
         const pageReason = await ratingPageReason(request, '', transaction);
-        await openLevelOnCurationPage(request.levelId, {
+        await openLevelOnCurationPage(requestLevelId(request), {
           flow,
           reason: pageReason,
           transaction,
@@ -1682,7 +1883,7 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
     let status: LevelRequestStatus = 'completed';
     let settledDiffId: number | null = null;
     if (request.type === 'rerate') {
-      const level = await Level.findByPk(request.levelId, {attributes: ['id', 'diffId']});
+      const level = await Level.findByPk(requestLevelId(request), {attributes: ['id', 'diffId']});
       settledDiffId = level?.diffId ?? null;
       const frozen = request.payload?.frozenDiffId;
       status = completionStatusForDifficultyChange(
@@ -1707,7 +1908,7 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
     try {
       transaction = await sequelize.transaction();
       if (current === 'added_to_rating_page' && action === 'discord_vote') {
-        const level = await Level.findByPk(request.levelId, {
+        const level = await Level.findByPk(requestLevelId(request), {
           attributes: ['id', 'rerateNum', 'rerateReason', 'toRate'],
           transaction,
           lock: true,
@@ -1720,7 +1921,7 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
         }, {transaction});
         if (!request.linkedRatingId) {
           const opened = await ensureOpenRating(
-            request.levelId,
+            requestLevelId(request),
             {lowDiff: /^[pP]\d/.test(rerateNum), requesterFR: rerateNum},
             transaction,
           );
@@ -1728,7 +1929,7 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
         }
       } else {
         const pageReason = await ratingPageReason(request, '', transaction);
-        const rating = await openLevelOnRatingPage(request.levelId, rerateNum, pageReason, transaction);
+        const rating = await openLevelOnRatingPage(requestLevelId(request), rerateNum, pageReason, transaction);
         await request.update(withLastActor(user, {linkedRatingId: rating.id}), {transaction});
       }
       await request.update(withLastActor(user, {
@@ -1746,7 +1947,7 @@ export async function applyLevelRequestAction(user: Viewer, requestId: number, b
       await postRerateDiscord(request, user.id, ping);
     }
     await notifyRequester(request, {actor: user});
-    if (action !== 'discord_vote') await refreshRatingSurfaces(request.levelId);
+    if (action !== 'discord_vote') await refreshRatingSurfaces(requestLevelId(request));
     return serializeLevelRequest(request, user);
   }
 
@@ -1867,7 +2068,7 @@ async function tryPostCurationDiscord(request: LevelRequest) {
 }
 
 async function postCurationDiscord(request: LevelRequest) {
-  const level = await Level.findByPk(request.levelId);
+  const level = await Level.findByPk(requestLevelId(request));
   if (!level) throw new LevelRequestError(404, 'missing_level', 'Level not found');
   try {
     const posted = await postCurationRequestEmbed(request, level);
@@ -1881,7 +2082,7 @@ async function postCurationDiscord(request: LevelRequest) {
 }
 
 async function postRerateDiscord(request: LevelRequest, actorUserId: string, ping = false) {
-  const level = await Level.findByPk(request.levelId);
+  const level = await Level.findByPk(requestLevelId(request));
   if (!level) throw new LevelRequestError(404, 'missing_level', 'Level not found');
   try {
     const posted = await postRerateRequestThread(request, level, actorUserId, ping);

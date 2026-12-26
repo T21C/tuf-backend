@@ -54,4 +54,6 @@ test('request search matches status and type tokens', () => {
   assert.deepEqual(matchRequestTypes('report', false), ['level_report', 'pass_report']);
   assert.deepEqual(matchRequestTypes('level-report', true), ['level_report']);
   assert.deepEqual(matchRequestTypes('pass-report', true), ['pass_report']);
+  assert.deepEqual(matchRequestTypes('ban-appeal', true), ['ban_appeal']);
+  assert.deepEqual(matchRequestTypes('appeal', true), ['ban_appeal']);
 });

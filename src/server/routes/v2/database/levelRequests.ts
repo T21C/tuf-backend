@@ -10,6 +10,7 @@ import {
   cleanupEvidenceTempfiles,
 } from '@/server/routes/v2/misc/form/shared/evidenceMultipart.js';
 import {
+  createBanAppealRequest,
   createLevelRequest,
   getLevelRequestForViewer,
   levelRequestEligibility,
@@ -185,6 +186,36 @@ router.get(
       return res.json({request});
     } catch (error) {
       return sendError(res, error, 'Failed to load request');
+    }
+  },
+);
+
+router.post(
+  '/ban-appeal',
+  Auth.verified(),
+  reportEvidenceUpload,
+  ApiDoc({
+    operationId: 'createBanAppealRequest',
+    summary: 'Submit a ban appeal',
+    tags: ['Database', 'Level requests'],
+    security: ['bearerAuth'],
+    responses: {201: {description: 'Created appeal'}},
+  }),
+  async (req: Request, res: Response) => {
+    const evidenceFiles = uploadedEvidenceFiles(req);
+    try {
+      const user = viewer(req);
+      if (!user) return res.status(401).json({error: 'Authentication required'});
+      const result = await createBanAppealRequest(
+        user,
+        parseLevelRequestBody(req),
+        evidenceFiles,
+      );
+      return res.status(201).json(result);
+    } catch (error) {
+      return sendError(res, error, 'Failed to create ban appeal');
+    } finally {
+      await cleanupEvidenceTempfiles(evidenceFiles);
     }
   },
 );

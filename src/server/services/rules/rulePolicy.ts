@@ -246,3 +246,22 @@ export function banStateOf(player: {
   if (Number.isNaN(until) || until <= now.getTime()) return 'none';
   return 'timed';
 }
+
+/** Stable id for the current ban. New bans get a new key so a dismissed banner or used appeal does not carry over. */
+export function currentBanKey(
+  player: {
+    isBanned?: boolean;
+    bannedUntil?: Date | string | null;
+  } | null,
+  openSanctionId?: number | null,
+  now = new Date(),
+): string | null {
+  if (banStateOf(player, now) === 'none') return null;
+  const sanctionId = Number(openSanctionId);
+  if (Number.isInteger(sanctionId) && sanctionId > 0) return `sanction:${sanctionId}`;
+  if (player?.bannedUntil) {
+    const until = new Date(player.bannedUntil);
+    if (!Number.isNaN(until.getTime())) return `until:${until.toISOString()}`;
+  }
+  return 'permanent';
+}

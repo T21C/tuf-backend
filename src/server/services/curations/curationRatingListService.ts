@@ -201,6 +201,7 @@ async function loadOpenCurationRequestsByLevelId(
     order: [['id', 'ASC']],
   });
   for (const row of rows) {
+    if (row.levelId == null) continue;
     const list = byLevel.get(row.levelId) || [];
     list.push(row);
     byLevel.set(row.levelId, list);
