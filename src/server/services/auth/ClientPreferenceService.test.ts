@@ -203,6 +203,19 @@ test('pass rules era can be set and cleared', () => {
   );
 });
 
+test('pass warnings banner dismissed incident id is a non-negative integer', () => {
+  const patch = sanitizeClientPreferencePatch({
+    [CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID]: 12,
+  });
+  assert.equal(patch[CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID], 12);
+  assert.throws(
+    () => sanitizeClientPreferencePatch({
+      [CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID]: -1,
+    }),
+    ClientPreferenceError,
+  );
+});
+
 test('writable bools replace', () => {
   const merged = mergeClientPreferences(
     {[CLIENT_PREFERENCE_KEYS.SUBMISSION_DISABLE_MASCOTS]: true},

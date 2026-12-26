@@ -934,6 +934,7 @@ async function processPassDecline(
   reason: string | null = null,
   ruleIds: number[] = [],
   playerId: number | null = null,
+  skipWarningPoints = false,
 ): Promise<{ levelId?: number | null; passId?: number | null; reason?: string | null }> {
   await onStep('validate');
   let transaction: Transaction | undefined;
@@ -962,6 +963,7 @@ async function processPassDecline(
         actorId,
         submissionId: submission.id,
         note: reason,
+        skipWarningPoints,
         transaction,
       });
       declineReason = applied.reasonText;
@@ -1025,5 +1027,6 @@ export async function processQueuedSubmission(
     payload.reason ?? null,
     payload.ruleIds ?? [],
     payload.playerId ?? null,
+    payload.skipWarningPoints === true,
   );
 }

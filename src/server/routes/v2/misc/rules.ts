@@ -56,9 +56,8 @@ router.get(
           .map((row) => ({
             id: row.id,
             title: row.title,
-            status: row.status,
+            status: row.status === 'pending' ? 'active' : row.status,
             pointsApplied: row.pointsApplied,
-            activatesAt: row.activatesAt,
             expiresAt: row.expiresAt,
             createdAt: row.createdAt,
           })),

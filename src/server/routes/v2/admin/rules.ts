@@ -233,13 +233,18 @@ router.post(
       const applied = await applyPassRules({
         ruleIds: idList(req.body?.ruleIds),
         includeOther: req.body?.other === true,
+        skipWarningPoints: req.body?.skipWarningPoints === true,
         playerId,
         actorId: req.user?.id ?? null,
         passId: positiveId(req.body?.passId),
         note: typeof req.body?.note === 'string' ? req.body.note : null,
       });
       const history = await getPlayerRuleHistory(playerId, 'en');
-      return res.json({reasonText: applied.reasonText, ...history});
+      return res.json({
+        reasonText: applied.reasonText,
+        warningsSkipped: applied.warningsSkipped,
+        ...history,
+      });
     } catch (error) {
       return sendError(res, error, 'Failed to apply rules');
     }

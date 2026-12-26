@@ -20,6 +20,7 @@ export const CLIENT_PREFERENCE_KEYS = {
   SUBMISSION_DISABLE_MASCOTS: 'submission.disableMascots',
   PERFORMANCE_DISABLE_OPTIONAL_ANIMATIONS: 'performance.disableOptionalAnimations',
   DISPLAY_HIDDEN_LEVEL_CARD_TAG_IDS: 'display.hiddenLevelCardTagIds',
+  PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID: 'account.passWarningsBanner.dismissedIncidentId',
 } as const;
 
 export type ClientPreferenceKey =
@@ -57,6 +58,7 @@ export type ClientPreferencesPayload = {
   [CLIENT_PREFERENCE_KEYS.SUBMISSION_DISABLE_MASCOTS]?: boolean;
   [CLIENT_PREFERENCE_KEYS.PERFORMANCE_DISABLE_OPTIONAL_ANIMATIONS]?: boolean;
   [CLIENT_PREFERENCE_KEYS.DISPLAY_HIDDEN_LEVEL_CARD_TAG_IDS]?: number[];
+  [CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID]?: number;
 };
 
 export const ALLOWED_CLIENT_PREFERENCE_KEYS = new Set<string>(
@@ -226,6 +228,15 @@ export function sanitizeClientPreferencePatch(
         throw new ClientPreferenceError('display.hiddenLevelCardTagIds must be an array of numbers');
       }
       patch[CLIENT_PREFERENCE_KEYS.DISPLAY_HIDDEN_LEVEL_CARD_TAG_IDS] = ids;
+      continue;
+    }
+
+    if (key === CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID) {
+      const id = typeof raw === 'number' ? raw : Number(raw);
+      if (!Number.isInteger(id) || id < 0) {
+        throw new ClientPreferenceError(`${key} must be a non-negative integer`);
+      }
+      patch[CLIENT_PREFERENCE_KEYS.PASS_WARNINGS_BANNER_DISMISSED_INCIDENT_ID] = id;
     }
   }
 

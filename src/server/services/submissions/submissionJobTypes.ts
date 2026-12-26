@@ -70,6 +70,7 @@ export type SubmissionQueuePayload = {
   reason?: string | null;
   ruleIds?: number[];
   playerId?: number | null;
+  skipWarningPoints?: boolean;
 };
 
 export const LEVEL_APPROVE_STEPS = [

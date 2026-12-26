@@ -3,7 +3,9 @@ import Curation from '@/models/curations/Curation.js';
 import CurationType from '@/models/curations/CurationType.js';
 import CurationSchedule from '@/models/curations/CurationSchedule.js';
 import Level from '@/models/levels/Level.js';
+import Difficulty from '@/models/levels/Difficulty.js';
 import { logger } from '@/server/services/core/LoggerService.js';
+import { isCensoredWeeklyLevel } from '@/server/services/curations/weeklyLevelVisibility.js';
 import {
   cronHallNeedsFill,
   getWeekStartMonday,
@@ -141,8 +143,8 @@ function emptyBuckets(): TierBuckets {
 
 /**
  * Resolve which of the given level ids are still public. Queried on the Level
- * model (levels pool) so a Curation→Level include `where` cannot leak deleted
- * or hidden charts across connection pools.
+ * model (levels pool) so a Curation→Level include `where` cannot leak deleted,
+ * hidden, or Censored charts across connection pools.
  */
 export async function getPublicLevelIdSet(
   levelIds: Iterable<number | null | undefined>,
@@ -160,8 +162,11 @@ export async function getPublicLevelIdSet(
       isDeleted: false,
       isHidden: false,
     },
+    include: [{ model: Difficulty, as: 'difficulty', attributes: ['name'] }],
   });
-  return new Set(rows.map((row) => row.id));
+  return new Set(
+    rows.filter((row) => !isCensoredWeeklyLevel(row)).map((row) => row.id),
+  );
 }
 
 async function buildPool(targetWeekStart: Date, excludeCurationIds: Set<number>): Promise<EligiblePool> {

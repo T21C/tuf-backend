@@ -121,7 +121,25 @@ export function warningWindow(now: Date, graceHours: number, ttlMonths: number):
   expiresAt: Date;
 } {
   const activatesAt = new Date(now.getTime() + graceHours * 60 * 60 * 1000);
-  return {activatesAt, expiresAt: addMonths(activatesAt, ttlMonths)};
+  return {activatesAt, expiresAt: addMonths(now, ttlMonths)};
+}
+
+export function hasWarningStackingLock(
+  incidents: Array<{
+    status: string;
+    pointsApplied: number;
+    activatesAt?: Date | string | null;
+  }>,
+  now = new Date(),
+): boolean {
+  const t = now.getTime();
+  return incidents.some((row) => {
+    if (row.status !== 'pending' && row.status !== 'active') return false;
+    if (!(Number(row.pointsApplied) > 0)) return false;
+    if (row.activatesAt == null || row.activatesAt === '') return false;
+    const at = new Date(row.activatesAt).getTime();
+    return Number.isFinite(at) && at > t;
+  });
 }
 
 export function resolvePunishment(group: PunishmentSource, rule: PunishmentSource): ResolvedPunishment {
@@ -167,7 +185,9 @@ export function decideThreshold(input: {
 
 export function countActivePoints(incidents: Array<{status: string; pointsApplied: number}>): number {
   return incidents.reduce((sum, row) => (
-    row.status === 'active' ? sum + (Number(row.pointsApplied) || 0) : sum
+    row.status === 'active' || row.status === 'pending'
+      ? sum + (Number(row.pointsApplied) || 0)
+      : sum
   ), 0);
 }
 
@@ -175,7 +195,7 @@ export function incidentReasonLine(title: string, kind: PunishmentKind, points: 
   if (kind === 'permanent') return `${title} (permanent ban)`;
   if (kind === 'warnings') {
     const label = points === 1 ? 'warning' : 'warnings';
-    return `${title} (+${points} ${label}, starts after the grace period)`;
+    return `${title} (+${points} ${label})`;
   }
   if (kind === 'decline_only') return `${title} (pass declined)`;
   return title;
