@@ -57,9 +57,9 @@ export const hasAnyFlag = (user: PermissionInput, permissions: bigint[]): boolea
 };
 
 /**
- * Exclusive role bits. These two lists must stay disjoint.
- * SUPER_ADMIN is in neither list: it is the only role that can do both jobs.
- * Granting a flag from one list clears every flag in the other.
+ * Curation and rating-manager role bits. These lists stay disjoint so roster
+ * queries can target one domain, but a user may hold flags from both.
+ * SUPER_ADMIN is in neither list.
  */
 export const CURATION_ROLE_FLAGS = [
   permissionFlags.CURATOR,
@@ -70,24 +70,22 @@ export const RATING_MANAGER_ROLE_FLAGS = [
   permissionFlags.RATER,
 ] as const;
 
-/** Curation queue, votes, zen, and settle. Rating managers are not included. */
+/** Curation queue, votes, zen, and settle. */
 export const canCurate = (user: PermissionInput): boolean => {
   if (hasFlag(user, permissionFlags.SUPER_ADMIN)) return true;
-  if (hasAnyFlag(user, [...RATING_MANAGER_ROLE_FLAGS])) return false;
   return hasAnyFlag(user, [...CURATION_ROLE_FLAGS]);
 };
 
 /**
  * Official difficulty-rating staff (manager votes, manager presence, rerate review).
- * Curator roles are not included. Super admin remains a superset.
+ * Super admin remains a superset.
  */
 export const isRatingManager = (user: PermissionInput): boolean => {
   if (hasFlag(user, permissionFlags.SUPER_ADMIN)) return true;
-  if (hasAnyFlag(user, [...CURATION_ROLE_FLAGS])) return false;
   return hasAnyFlag(user, [...RATING_MANAGER_ROLE_FLAGS]);
 };
 
-/** Non-community difficulty vote and flow-1 settle. Requires the rater bit, and not a curator. */
+/** Non-community difficulty vote and flow-1 settle. Requires the rater bit. */
 export const canCastManagerVote = (user: PermissionInput): boolean => {
   return hasFlag(user, permissionFlags.RATER) && isRatingManager(user);
 };
@@ -97,27 +95,13 @@ export const canApplyAutoRank = (user: PermissionInput): boolean => {
   return canCastManagerVote(user);
 };
 
-/** Drop the other domain's exclusive roles when one of these roles is granted. */
-export const flagsAfterRoleGrant = (user: PermissionInput, roleFlag: bigint): bigint => {
-  let next = extractPermissionFlags(user) | roleFlag;
-  const grantsCuration = CURATION_ROLE_FLAGS.some((flag) => flag === roleFlag);
-  const grantsRatingManager = RATING_MANAGER_ROLE_FLAGS.some((flag) => flag === roleFlag);
-  if (grantsCuration) {
-    for (const flag of RATING_MANAGER_ROLE_FLAGS) next &= ~flag;
-  }
-  if (grantsRatingManager) {
-    for (const flag of CURATION_ROLE_FLAGS) next &= ~flag;
-  }
-  return next;
-};
-
 /** Super-admin-equivalent control over curation queue actions (others' votes, Discord threads). */
 export const canModerateCuration = (user: PermissionInput): boolean => {
   if (!canCurate(user)) return false;
   return hasAnyFlag(user, [permissionFlags.HEAD_CURATOR, permissionFlags.SUPER_ADMIN]);
 };
 
-/** Curation announcements: head curator and super admin. Rating managers are excluded. */
+/** Curation announcements: head curator and super admin. */
 export {canAnnounceCurations} from './announcementAccess.js';
 
 /** Curation Zen Mode only. Difficulty Zen stays open to any signed-in user. */
